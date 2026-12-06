@@ -1,0 +1,62 @@
+diff --git a/custom_components/tuya_lock_ble/const.py b/custom_components/tuya_lock_ble/const.py
+index fda1ac9..ee9df66 100644
+--- a/custom_components/tuya_lock_ble/const.py
++++ b/custom_components/tuya_lock_ble/const.py
+@@ -29,7 +29,7 @@ PASSAGE_SETTLE_DELAY: Final = 1.0
+ PASSAGE_GUARD: Final = 30
+ PASSAGE_MAX_RETRIES: Final = 2
+ REFRESH_INTERVAL: Final = 6 * 3600
+-# Some locks add a fingerprint record a few seconds after a remote unlock.
++# The lock adds its own unlock record (fingerprint or remote) right after a remote unlock.
+ REMOTE_ECHO_WINDOW: Final = 10.0
+ 
+ LAST_UNLOCK_HOME_ASSISTANT: Final = "home_assistant"
+diff --git a/custom_components/tuya_lock_ble/device.py b/custom_components/tuya_lock_ble/device.py
+index c85fb7d..ade4786 100644
+--- a/custom_components/tuya_lock_ble/device.py
++++ b/custom_components/tuya_lock_ble/device.py
+@@ -386,7 +386,7 @@ class TuyaLockDevice:
+                     self._check_passage_guard()
+             elif dp.dp_id in lp.UNLOCK_METHODS and isinstance(value, int):
+                 if self._is_remote_echo(dp.dp_id):
+-                    _LOGGER.debug("%s: fingerprint record right after our unlock, ignored", self.address)
++                    _LOGGER.debug("%s: unlock record right after our unlock, ignored", self.address)
+                     continue
+                 self._unlocked(lp.UNLOCK_METHODS[dp.dp_id], value)
+             elif dp.dp_id == lp.DP_REMOTE_KEY and isinstance(value, bytes):
+@@ -396,10 +396,10 @@ class TuyaLockDevice:
+         self._notify()
+ 
+     def _is_remote_echo(self, dp_id: int) -> bool:
+-        """True for the fingerprint record some locks add right after a remote unlock."""
++        """True for the record the lock adds right after our remote unlock (fingerprint or remote)."""
+         unlocked_at = self._remote_unlocked_at
+         return (
+-            dp_id == lp.DP_UNLOCK_FINGERPRINT
++            dp_id in (lp.DP_UNLOCK_FINGERPRINT, lp.DP_UNLOCK_PHONE_REMOTE)
+             and unlocked_at is not None
+             and dt_util.utcnow() - unlocked_at < timedelta(seconds=REMOTE_ECHO_WINDOW)
+         )
+diff --git a/custom_components/tuya_lock_ble/manifest.json b/custom_components/tuya_lock_ble/manifest.json
+index 94e0aec..a4c55e0 100644
+--- a/custom_components/tuya_lock_ble/manifest.json
++++ b/custom_components/tuya_lock_ble/manifest.json
+@@ -25,5 +25,5 @@
+   "requirements": [
+     "tuya-device-sharing-sdk>=0.2.1"
+   ],
+-  "version": "2026.12.1"
++  "version": "2026.12.2"
+ }
+diff --git a/tests/test_entities.py b/tests/test_entities.py
+index 222a7b3..fabf86e 100644
+--- a/tests/test_entities.py
++++ b/tests/test_entities.py
+@@ -175,6 +175,7 @@ async def test_fingerprint_echo_after_remote_unlock(
+     hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock, freezer: FrozenDateTimeFactory
+ ) -> None:
+     await hass.services.async_call(LOCK_DOMAIN, SERVICE_UNLOCK, {ATTR_ENTITY_ID: LOCK}, blocking=True)
++    fake_lock.report([_value(lp.DP_UNLOCK_PHONE_REMOTE, 0)])
+     freezer.tick(3)
+     fake_lock.report([_value(lp.DP_UNLOCK_FINGERPRINT, 1)])
+     await hass.async_block_till_done()
