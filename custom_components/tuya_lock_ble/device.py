@@ -22,6 +22,7 @@ from .const import (
     PASSAGE_MAX_RETRIES,
     PASSAGE_SETTLE_DELAY,
     PASSAGE_SETTLE_TIMEOUT,
+    REMOTE_ECHO_WINDOW,
     REMOTE_TIMEOUT,
     RESPONSE_TIMEOUT,
 )
@@ -85,6 +86,7 @@ class TuyaLockDevice:
         self._passage_guard_until: datetime | None = None
         self._passage_retries = 0
         self._last_record: datetime | None = None
+        self._remote_unlocked_at: datetime | None = None
         self._connect_lock = asyncio.Lock()
         self._command_lock = asyncio.Lock()
         self._listeners: list[Callable[[], None]] = []
@@ -383,12 +385,24 @@ class TuyaLockDevice:
                 if self.auto_lock:
                     self._check_passage_guard()
             elif dp.dp_id in lp.UNLOCK_METHODS and isinstance(value, int):
+                if self._is_remote_echo(dp.dp_id):
+                    _LOGGER.debug("%s: fingerprint record right after our unlock, ignored", self.address)
+                    continue
                 self._unlocked(lp.UNLOCK_METHODS[dp.dp_id], value)
             elif dp.dp_id == lp.DP_REMOTE_KEY and isinstance(value, bytes):
                 reply = lp.parse_remote_reply(value)
                 if reply and self._remote_reply and not self._remote_reply.done():
                     self._remote_reply.set_result(reply)
         self._notify()
+
+    def _is_remote_echo(self, dp_id: int) -> bool:
+        """True for the fingerprint record some locks add right after a remote unlock."""
+        unlocked_at = self._remote_unlocked_at
+        return (
+            dp_id == lp.DP_UNLOCK_FINGERPRINT
+            and unlocked_at is not None
+            and dt_util.utcnow() - unlocked_at < timedelta(seconds=REMOTE_ECHO_WINDOW)
+        )
 
     @callback
     def _check_passage_guard(self) -> None:
@@ -474,6 +488,7 @@ class TuyaLockDevice:
                     reason = str(reply.result)
                 raise TuyaLockError(f"the lock refused the command: {reason}")
             if unlock:
+                self._remote_unlocked_at = dt_util.utcnow()
                 self._unlocked(LAST_UNLOCK_HOME_ASSISTANT, None)
             else:
                 self._unlocked_until = None

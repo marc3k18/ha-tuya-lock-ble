@@ -171,6 +171,22 @@ async def test_unlock_from_home_assistant(
     await _idle(hass)
 
 
+async def test_fingerprint_echo_after_remote_unlock(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock, freezer: FrozenDateTimeFactory
+) -> None:
+    await hass.services.async_call(LOCK_DOMAIN, SERVICE_UNLOCK, {ATTR_ENTITY_ID: LOCK}, blocking=True)
+    freezer.tick(3)
+    fake_lock.report([_value(lp.DP_UNLOCK_FINGERPRINT, 1)])
+    await hass.async_block_till_done()
+    assert hass.states.get(LAST_UNLOCK).state == "home_assistant"
+    # A real fingerprint later is kept.
+    freezer.tick(30)
+    fake_lock.report([_value(lp.DP_UNLOCK_FINGERPRINT, 1)])
+    await hass.async_block_till_done()
+    assert hass.states.get(LAST_UNLOCK).state == "fingerprint"
+    await _idle(hass)
+
+
 async def test_lock_from_home_assistant(
     hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock
 ) -> None:
