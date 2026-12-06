@@ -3,7 +3,8 @@
 Remote unlock uses a one time code:
 
 1. ``remote_no_pd_setkey`` (DP 60) stores an 8 digit code on the lock for one use, valid for
-   a few minutes: ``validity (1) | member (2) | start (4) | end (4) | uses (2) | code (8)``.
+   a few minutes: ``valid (1) | member (2) | start (4) | end (4) | uses (2) | code (8)``.
+   ``valid`` must be 1: with 0 the lock stores the code but answers "password error" to DP 61.
 2. ``remote_no_dp_key`` (DP 61) then asks to unlock with that code:
    ``action (1) | member (2) | code (8) | source (2)``.
    The lock answers on DP 61 with ``status (1) | member (2)``.
@@ -90,7 +91,7 @@ def set_key_point(code: str, now: float | None = None, member: int = REMOTE_MEMB
     _check_code(code)
     now = int(time.time() if now is None else now)
     raw = (
-        struct.pack(">BH", 0, member)
+        struct.pack(">BH", 1, member)
         + struct.pack(">II", now - CODE_VALIDITY_S, now + CODE_VALIDITY_S)
         + struct.pack(">H", 1)
         + code.encode("ascii")

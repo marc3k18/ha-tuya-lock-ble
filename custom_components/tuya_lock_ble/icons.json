@@ -1,0 +1,51 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "connected": {
+        "default": "mdi:bluetooth-off",
+        "state": {
+          "on": "mdi:bluetooth-connect"
+        }
+      }
+    },
+    "select": {
+      "beep_volume": {
+        "default": "mdi:volume-medium",
+        "state": {
+          "mute": "mdi:volume-off",
+          "low": "mdi:volume-low",
+          "high": "mdi:volume-high"
+        }
+      }
+    },
+    "sensor": {
+      "last_unlock": {
+        "default": "mdi:lock-open-variant-outline",
+        "state": {
+          "fingerprint": "mdi:fingerprint",
+          "password": "mdi:dialpad",
+          "dynamic_password": "mdi:dialpad",
+          "card": "mdi:card-account-details-outline",
+          "bluetooth": "mdi:bluetooth",
+          "temporary_password": "mdi:timer-lock-open-outline",
+          "remote": "mdi:cellphone-key",
+          "home_assistant": "mdi:home-assistant"
+        }
+      },
+      "alarm": {
+        "default": "mdi:shield-alert-outline",
+        "state": {
+          "low_battery": "mdi:battery-alert-variant-outline"
+        }
+      }
+    },
+    "switch": {
+      "passage_mode": {
+        "default": "mdi:door-closed-lock",
+        "state": {
+          "on": "mdi:door-open"
+        }
+      }
+    }
+  }
+}
