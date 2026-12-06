@@ -27,8 +27,12 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 SERVICE_UUID_V4 = "0000fd50-0000-1000-8000-00805f9b34fb"
 SERVICE_UUID_V3 = "0000a201-0000-1000-8000-00805f9b34fb"
-CHAR_WRITE = "00000001-0000-1001-8001-00805f9b07d0"
-CHAR_NOTIFY = "00000002-0000-1001-8001-00805f9b07d0"
+# Older firmware (service A201) uses the 2B1x characteristics, newer (FD50) the 07D0 ones.
+CHAR_WRITE_V3 = "00002b11-0000-1000-8000-00805f9b34fb"
+CHAR_NOTIFY_V3 = "00002b10-0000-1000-8000-00805f9b34fb"
+CHAR_WRITE_V4 = "00000001-0000-1001-8001-00805f9b07d0"
+CHAR_NOTIFY_V4 = "00000002-0000-1001-8001-00805f9b07d0"
+CHARACTERISTICS = ((CHAR_WRITE_V3, CHAR_NOTIFY_V3), (CHAR_WRITE_V4, CHAR_NOTIFY_V4))
 MANUFACTURER_ID = 0x07D0
 
 FRAGMENT_SIZE = 20
@@ -171,15 +175,35 @@ def login_key(local_key: str) -> bytes:
 
 def session_key(local_key: str, srand: bytes) -> bytes:
     """The AES key of security flag 5."""
-    return hashlib.md5(login_key(local_key) + srand).digest()  # noqa: S324 (protocol)
+    return hashlib.md5(login_key(local_key) + srand).digest()
 
 
 def keys_for(local_key: str, srand: bytes | None = None) -> dict[int, bytes]:
     """All the keys usable with a local key, by security flag."""
-    keys = {Security.LOGIN: hashlib.md5(login_key(local_key)).digest()}  # noqa: S324 (protocol)
+    keys = {Security.LOGIN: hashlib.md5(login_key(local_key)).digest()}
     if srand is not None:
         keys[Security.SESSION] = session_key(local_key, srand)
     return keys
+
+
+def advertised_uuid(service_data: dict[str, bytes], manufacturer_data: dict[int, bytes]) -> str | None:
+    """Decrypt the device UUID carried by a Tuya advertisement, None if there is none."""
+    manufacturer = manufacturer_data.get(MANUFACTURER_ID, b"")
+    for service in (SERVICE_UUID_V3, SERVICE_UUID_V4):
+        data = service_data.get(service)
+        if data and data[0] == 0 and len(data) > 1 and len(manufacturer) >= 22:
+            key = hashlib.md5(data[1:]).digest()
+            decryptor = Cipher(algorithms.AES(key), modes.CBC(key)).decryptor()
+            raw = decryptor.update(manufacturer[6:22]) + decryptor.finalize()
+            return raw.decode("ascii", errors="replace")
+    return None
+
+
+def is_tuya_advertisement(service_data: dict[str, bytes], manufacturer_data: dict[int, bytes]) -> bool:
+    """True when the advertisement comes from a Tuya Bluetooth device."""
+    return MANUFACTURER_ID in manufacturer_data and any(
+        service in service_data for service in (SERVICE_UUID_V3, SERVICE_UUID_V4)
+    )
 
 
 # ---------------------------------------------------------------- framing
@@ -191,6 +215,7 @@ def encode_frame(
     code: int,
     data: bytes,
     security: int,
+    *,
     key: bytes | None,
     iv: bytes | None = None,
 ) -> bytes:
@@ -254,6 +279,7 @@ class Reassembler:
     """Collect notification fragments until a packet is complete."""
 
     def __init__(self) -> None:
+        """Start empty."""
         self._buffer = bytearray()
         self._expected = 0
         self._next_index = 0
