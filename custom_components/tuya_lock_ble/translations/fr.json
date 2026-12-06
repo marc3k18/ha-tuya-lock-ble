@@ -1,0 +1,135 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Ajouter une serrure Tuya Bluetooth",
+        "description": "Fermez l'app Smart Life ou Tuya sur votre téléphone, puis touchez le clavier de la serrure pour qu'elle s'annonce.",
+        "data": {
+          "address": "Serrure"
+        }
+      },
+      "keys": {
+        "title": "Clés de la serrure",
+        "description": "La serrure accepte Home Assistant seulement avec ses clés. Lisez-les une fois dans votre compte Smart Life ou Tuya, ou tapez-les.",
+        "menu_options": {
+          "cloud": "Les lire dans mon compte Smart Life ou Tuya (code QR)",
+          "manual": "Taper l'ID de l'appareil, l'UUID et la clé locale"
+        }
+      },
+      "cloud": {
+        "title": "Compte Smart Life ou Tuya",
+        "description": "Dans l'app, ouvrez Moi, Paramètres, Compte et sécurité et copiez le code utilisateur. Attention aux majuscules.",
+        "data": {
+          "user_code": "Code utilisateur"
+        }
+      },
+      "scan": {
+        "title": "Scannez le code QR",
+        "description": "Scannez ce code QR avec l'app Smart Life ou Tuya et confirmez la connexion, puis choisissez Soumettre. Le compte sert une seule fois à lire les clés et n'est pas conservé."
+      },
+      "manual": {
+        "title": "Clés de la serrure",
+        "data": {
+          "device_id": "ID de l'appareil",
+          "uuid": "UUID",
+          "local_key": "Clé locale"
+        }
+      },
+      "connect": {
+        "title": "Connexion à la serrure impossible",
+        "description": "Fermez l'app du téléphone (elle garde la serrure occupée), touchez le clavier pour réveiller la serrure, puis choisissez Soumettre pour réessayer."
+      }
+    },
+    "error": {
+      "cannot_connect": "Connexion à la serrure impossible. Fermez l'app du téléphone et touchez le clavier.",
+      "invalid_auth": "La serrure a refusé les clés.",
+      "login_error": "Le code utilisateur a été refusé. Vérifiez-le dans l'app.",
+      "scan_not_done": "La connexion par code QR n'a pas encore été confirmée dans l'app.",
+      "lock_not_in_account": "Cette serrure n'est pas dans le compte scanné.",
+      "unknown": "Erreur inattendue."
+    },
+    "abort": {
+      "already_configured": "Cette serrure est déjà configurée.",
+      "no_devices_found": "Aucun appareil Tuya Bluetooth trouvé. Fermez l'app du téléphone et touchez le clavier de la serrure.",
+      "not_supported": "Cet appareil n'est pas un appareil Tuya Bluetooth."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options de la serrure",
+        "data": {
+          "keep_connected": "Rester connecté",
+          "relock_delay": "Délai de reverrouillage"
+        },
+        "data_description": {
+          "keep_connected": "Les déverrouillages faits à la porte sont vus tout de suite. Consomme plus de pile, et l'app du téléphone ne peut pas se connecter pendant que Home Assistant l'est.",
+          "relock_delay": "Secondes que prend la serrure pour se rebarrer seule après un déverrouillage."
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connected": {
+        "name": "Connectée"
+      }
+    },
+    "select": {
+      "beep_volume": {
+        "name": "Volume du bip",
+        "state": {
+          "mute": "Muet",
+          "low": "Bas",
+          "normal": "Normal",
+          "high": "Fort"
+        }
+      }
+    },
+    "sensor": {
+      "last_unlock": {
+        "name": "Dernier déverrouillage",
+        "state": {
+          "fingerprint": "Empreinte",
+          "password": "Code",
+          "dynamic_password": "Code dynamique",
+          "card": "Carte",
+          "bluetooth": "Bluetooth",
+          "temporary_password": "Code temporaire",
+          "remote": "À distance",
+          "home_assistant": "Home Assistant"
+        },
+        "state_attributes": {
+          "user": {
+            "name": "Usager"
+          },
+          "time": {
+            "name": "Heure"
+          }
+        }
+      },
+      "alarm": {
+        "name": "Alarme",
+        "state": {
+          "wrong_finger": "Mauvaise empreinte",
+          "wrong_password": "Mauvais code",
+          "low_battery": "Pile faible"
+        }
+      },
+      "signal": {
+        "name": "Force du signal"
+      }
+    },
+    "switch": {
+      "passage_mode": {
+        "name": "Toujours ouvert"
+      }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "La serrure n'a pas accepté la commande : {error}"
+    }
+  }
+}

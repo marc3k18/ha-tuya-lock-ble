@@ -1,0 +1,135 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Add a Tuya Bluetooth lock",
+        "description": "Close the Smart Life or Tuya app on your phone, then touch the lock keypad so it advertises.",
+        "data": {
+          "address": "Lock"
+        }
+      },
+      "keys": {
+        "title": "Lock keys",
+        "description": "The lock only accepts Home Assistant with its keys. Read them once from your Smart Life or Tuya account, or type them.",
+        "menu_options": {
+          "cloud": "Read them from my Smart Life or Tuya account (QR code)",
+          "manual": "Type the device ID, UUID and local key"
+        }
+      },
+      "cloud": {
+        "title": "Smart Life or Tuya account",
+        "description": "In the app, open Me, Settings, Account and Security and copy the User Code. It is case sensitive.",
+        "data": {
+          "user_code": "User code"
+        }
+      },
+      "scan": {
+        "title": "Scan the QR code",
+        "description": "Scan this QR code with the Smart Life or Tuya app and confirm the login, then select Submit. The account is used once to read the lock keys and is not kept."
+      },
+      "manual": {
+        "title": "Lock keys",
+        "data": {
+          "device_id": "Device ID",
+          "uuid": "UUID",
+          "local_key": "Local key"
+        }
+      },
+      "connect": {
+        "title": "Cannot log in to the lock",
+        "description": "Close the phone app (it keeps the lock busy), touch the keypad to wake the lock, then select Submit to try again."
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the lock. Close the phone app and touch the keypad.",
+      "invalid_auth": "The lock rejected the keys.",
+      "login_error": "The user code was refused. Check it in the app.",
+      "scan_not_done": "The QR code login was not confirmed in the app yet.",
+      "lock_not_in_account": "This lock is not in the scanned account.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This lock is already configured.",
+      "no_devices_found": "No Tuya Bluetooth device found. Close the phone app and touch the lock keypad.",
+      "not_supported": "This device is not a Tuya Bluetooth device."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Lock options",
+        "data": {
+          "keep_connected": "Stay connected",
+          "relock_delay": "Relock delay"
+        },
+        "data_description": {
+          "keep_connected": "Unlocks done at the door are seen right away. Uses more battery, and the phone app cannot connect while Home Assistant is connected.",
+          "relock_delay": "Seconds the lock takes to lock itself again after an unlock."
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connected": {
+        "name": "Connected"
+      }
+    },
+    "select": {
+      "beep_volume": {
+        "name": "Beep volume",
+        "state": {
+          "mute": "Mute",
+          "low": "Low",
+          "normal": "Normal",
+          "high": "High"
+        }
+      }
+    },
+    "sensor": {
+      "last_unlock": {
+        "name": "Last unlock",
+        "state": {
+          "fingerprint": "Fingerprint",
+          "password": "Password",
+          "dynamic_password": "Dynamic password",
+          "card": "Card",
+          "bluetooth": "Bluetooth",
+          "temporary_password": "Temporary password",
+          "remote": "Remote",
+          "home_assistant": "Home Assistant"
+        },
+        "state_attributes": {
+          "user": {
+            "name": "User"
+          },
+          "time": {
+            "name": "Time"
+          }
+        }
+      },
+      "alarm": {
+        "name": "Alarm",
+        "state": {
+          "wrong_finger": "Wrong fingerprint",
+          "wrong_password": "Wrong password",
+          "low_battery": "Low battery"
+        }
+      },
+      "signal": {
+        "name": "Signal strength"
+      }
+    },
+    "switch": {
+      "passage_mode": {
+        "name": "Always open"
+      }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "The lock did not accept the command: {error}"
+    }
+  }
+}
