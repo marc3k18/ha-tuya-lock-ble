@@ -175,6 +175,7 @@ async def test_fingerprint_echo_after_remote_unlock(
     hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock, freezer: FrozenDateTimeFactory
 ) -> None:
     await hass.services.async_call(LOCK_DOMAIN, SERVICE_UNLOCK, {ATTR_ENTITY_ID: LOCK}, blocking=True)
+    fake_lock.report([_value(lp.DP_UNLOCK_PHONE_REMOTE, 0)])
     freezer.tick(3)
     fake_lock.report([_value(lp.DP_UNLOCK_FINGERPRINT, 1)])
     await hass.async_block_till_done()

@@ -29,7 +29,7 @@ PASSAGE_SETTLE_DELAY: Final = 1.0
 PASSAGE_GUARD: Final = 30
 PASSAGE_MAX_RETRIES: Final = 2
 REFRESH_INTERVAL: Final = 6 * 3600
-# Some locks add a fingerprint record a few seconds after a remote unlock.
+# The lock adds its own unlock record (fingerprint or remote) right after a remote unlock.
 REMOTE_ECHO_WINDOW: Final = 10.0
 
 LAST_UNLOCK_HOME_ASSISTANT: Final = "home_assistant"

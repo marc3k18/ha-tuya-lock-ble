@@ -386,7 +386,7 @@ class TuyaLockDevice:
                     self._check_passage_guard()
             elif dp.dp_id in lp.UNLOCK_METHODS and isinstance(value, int):
                 if self._is_remote_echo(dp.dp_id):
-                    _LOGGER.debug("%s: fingerprint record right after our unlock, ignored", self.address)
+                    _LOGGER.debug("%s: unlock record right after our unlock, ignored", self.address)
                     continue
                 self._unlocked(lp.UNLOCK_METHODS[dp.dp_id], value)
             elif dp.dp_id == lp.DP_REMOTE_KEY and isinstance(value, bytes):
@@ -396,10 +396,10 @@ class TuyaLockDevice:
         self._notify()
 
     def _is_remote_echo(self, dp_id: int) -> bool:
-        """True for the fingerprint record some locks add right after a remote unlock."""
+        """True for the record the lock adds right after our remote unlock (fingerprint or remote)."""
         unlocked_at = self._remote_unlocked_at
         return (
-            dp_id == lp.DP_UNLOCK_FINGERPRINT
+            dp_id in (lp.DP_UNLOCK_FINGERPRINT, lp.DP_UNLOCK_PHONE_REMOTE)
             and unlocked_at is not None
             and dt_util.utcnow() - unlocked_at < timedelta(seconds=REMOTE_ECHO_WINDOW)
         )
