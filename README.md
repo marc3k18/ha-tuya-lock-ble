@@ -84,6 +84,18 @@ configuration and restart.
   (twice at most within 30 seconds) unless someone unlocked at the door in the meantime.
 - Keep the Smart Life app closed when you are not using it, or Home Assistant cannot reach the
   lock. Codes and fingerprints are still added in the app.
+- **When the lock does not answer:**
+  - Before each connection, Home Assistant closes any dead link the Bluetooth adapter kept to the
+    lock (it would refuse new connections), and a lock that connects but ignores the login gets a
+    second try one second later.
+  - While the lock still advertises, Home Assistant tries again on its own after 15 s, 30 s, 1 min,
+    2 min, then every 5 min, and a few seconds after the lock comes back in range. Each try is one
+    short connection attempt, so the adapter stays free for other devices.
+  - A failed **lock**, **always open off** or **beep volume** command is sent again as soon as the
+    lock answers, if it is less than one hour old. Any new command replaces it. A failed **unlock**
+    or **always open on** is never sent again later: the door must not open by itself.
+  - The diagnostics download shows the retry state, the waiting command and Home Assistant's own
+    explanation of why the lock may be unreachable.
 
 ## Development
 

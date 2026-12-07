@@ -3,13 +3,11 @@
 from homeassistant.components.select import SelectEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import TuyaLockConfigEntry
-from .const import DOMAIN
 from .device import TuyaLockError
-from .entity import TuyaLockEntity
+from .entity import TuyaLockEntity, command_error
 from .lock_protocol import BEEP_VOLUMES
 
 PARALLEL_UPDATES = 1
@@ -39,8 +37,4 @@ class TuyaLockBeepVolume(TuyaLockEntity, SelectEntity):
         try:
             await self._device.async_set_beep_volume(option)
         except TuyaLockError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="command_failed",
-                translation_placeholders={"error": str(err)},
-            ) from err
+            raise command_error(self._device, err) from err

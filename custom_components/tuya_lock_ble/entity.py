@@ -2,11 +2,21 @@
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, DeviceInfo
 from homeassistant.helpers.entity import Entity
 
 from .const import CONF_MODEL, CONF_PRODUCT_ID, DOMAIN, MANUFACTURER
-from .device import TuyaLockDevice
+from .device import TuyaLockDevice, TuyaLockError
+
+
+def command_error(device: TuyaLockDevice, err: TuyaLockError) -> HomeAssistantError:
+    """Error shown to the user. Says so when the command will be sent again once the lock answers."""
+    return HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key="command_pending" if device.pending is not None else "command_failed",
+        translation_placeholders={"error": str(err)},
+    )
 
 
 class TuyaLockEntity(Entity):

@@ -32,4 +32,14 @@ REFRESH_INTERVAL: Final = 6 * 3600
 # The lock adds its own unlock record (fingerprint or remote) right after a remote unlock.
 REMOTE_ECHO_WINDOW: Final = 10.0
 
+# Connection: one more login after a lock that connects but does not answer.
+LOGIN_RETRY_DELAY: Final = 1.0
+# Background recovery of a lock that stopped answering while it still advertises.
+RECOVERY_DELAYS: Final = (15, 30, 60, 120, 300)
+RECOVERY_ON_RETURN: Final = 5
+# Background attempts make a single connection attempt so they never hold the adapter for long.
+RECOVERY_CONNECT_ATTEMPTS: Final = 1
+# A failed command is sent again when the lock answers, if it is not older than this.
+PENDING_MAX_AGE: Final = 3600
+
 LAST_UNLOCK_HOME_ASSISTANT: Final = "home_assistant"
