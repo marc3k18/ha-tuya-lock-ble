@@ -17,10 +17,10 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from . import TuyaLockConfigEntry
-from .const import LAST_UNLOCK_HOME_ASSISTANT
+from .const import ALARM_NONE, LAST_UNLOCK_HOME_ASSISTANT
 from .device import TuyaLockDevice
 from .entity import TuyaLockEntity
-from .lock_protocol import ALARMS, UNLOCK_METHODS
+from .lock_protocol import ALARM_LOW_BATTERY, ALARMS, UNLOCK_METHODS
 
 PARALLEL_UPDATES = 0
 
@@ -55,7 +55,8 @@ def _restore_last_unlock(device: TuyaLockDevice, state: State) -> None:
 
 
 def _restore_alarm(device: TuyaLockDevice, state: State) -> None:
-    if device.alarm is None and state.state in ALARMS:
+    # Only low battery lasts; a wrong finger or code was a moment.
+    if device.alarm is None and state.state == ALARM_LOW_BATTERY:
         device.alarm = state.state
 
 
@@ -80,8 +81,8 @@ SENSORS = (
         key="alarm",
         translation_key="alarm",
         device_class=SensorDeviceClass.ENUM,
-        options=ALARMS,
-        value=lambda device: device.alarm if device.alarm in ALARMS else None,
+        options=[ALARM_NONE, *ALARMS],
+        value=lambda device: device.alarm if device.alarm in ALARMS else ALARM_NONE,
         restore=_restore_alarm,
     ),
     TuyaLockSensorDescription(

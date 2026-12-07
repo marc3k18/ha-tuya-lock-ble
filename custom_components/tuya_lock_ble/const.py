@@ -42,4 +42,8 @@ RECOVERY_CONNECT_ATTEMPTS: Final = 1
 # A failed command is sent again when the lock answers, if it is not older than this.
 PENDING_MAX_AGE: Final = 3600
 
+# A wrong finger or code is a moment, not a state: the alarm goes back to none after this delay.
+ALARM_CLEAR_DELAY: Final = 60
+ALARM_NONE: Final = "none"
+
 LAST_UNLOCK_HOME_ASSISTANT: Final = "home_assistant"

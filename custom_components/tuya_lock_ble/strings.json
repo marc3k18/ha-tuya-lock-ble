@@ -112,6 +112,7 @@
       "alarm": {
         "name": "Alarm",
         "state": {
+          "none": "None",
           "wrong_finger": "Wrong fingerprint",
           "wrong_password": "Wrong password",
           "low_battery": "Low battery"

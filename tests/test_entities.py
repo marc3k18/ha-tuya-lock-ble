@@ -133,7 +133,7 @@ async def test_reports_from_the_lock(
 
     fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x07")])
     await hass.async_block_till_done()
-    assert hass.states.get(ALARM).state == STATE_UNKNOWN
+    assert hass.states.get(ALARM).state == "none"
     await _idle(hass)
 
 
@@ -427,7 +427,14 @@ async def test_event_sensors_restored_after_restart(
     fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x00")])
     await hass.async_block_till_done()
     assert hass.states.get(ALARM).state == "wrong_finger"
+    # A wrong finger is a moment: back to none a minute later.
     await _idle(hass)
+    assert hass.states.get(ALARM).state == "none"
+    # Low battery stays.
+    fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x02")])
+    await hass.async_block_till_done()
+    await _idle(hass)
+    assert hass.states.get(ALARM).state == "low_battery"
 
 
 async def test_unknown_values_not_restored(
@@ -436,13 +443,14 @@ async def test_unknown_values_not_restored(
     fake_lock: FakeLock,
     bluetooth_callbacks: dict[str, Callable],
 ) -> None:
-    mock_restore_cache(hass, [State(ALARM, STATE_UNKNOWN), State(LAST_UNLOCK, "fingerprint", {"user": "x"})])
+    mock_restore_cache(hass, [State(ALARM, "wrong_finger"), State(LAST_UNLOCK, "fingerprint", {"user": "x"})])
     mock_config_entry.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
     bluetooth_callbacks["advertisement"](LOCK_INFO, None)
     await hass.async_block_till_done()
-    assert hass.states.get(ALARM).state == STATE_UNKNOWN
+    # No alarm is "none", never unknown; a past wrong finger is not brought back.
+    assert hass.states.get(ALARM).state == "none"
     assert hass.states.get(LAST_UNLOCK).attributes["user"] is None
     assert hass.states.get(LAST_UNLOCK).attributes["time"] is None
     await _idle(hass)

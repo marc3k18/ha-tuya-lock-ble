@@ -112,6 +112,7 @@
       "alarm": {
         "name": "Alarme",
         "state": {
+          "none": "Aucune",
           "wrong_finger": "Mauvaise empreinte",
           "wrong_password": "Mauvais code",
           "low_battery": "Pile faible"

@@ -22,6 +22,7 @@ from homeassistant.util import dt as dt_util
 
 from . import lock_protocol as lp, protocol as p
 from .const import (
+    ALARM_CLEAR_DELAY,
     DOMAIN,
     IDLE_DISCONNECT,
     LAST_UNLOCK_HOME_ASSISTANT,
@@ -131,6 +132,7 @@ class TuyaLockDevice:
         self._listeners: list[Callable[[], None]] = []
         self._cancel_idle: CALLBACK_TYPE | None = None
         self._cancel_relock: CALLBACK_TYPE | None = None
+        self._cancel_alarm: CALLBACK_TYPE | None = None
         self._connect_task: asyncio.Task[None] | None = None
         self._closing = False
 
@@ -347,6 +349,7 @@ class TuyaLockDevice:
         self._closed = True
         self._stop_recovery()
         self._cancel_timer("_cancel_relock")
+        self._cancel_timer("_cancel_alarm")
         if self._connect_task is not None:
             self._connect_task.cancel()
         await self.async_disconnect()
@@ -464,6 +467,9 @@ class TuyaLockDevice:
                 self.battery = value
             elif dp.dp_id == lp.DP_ALARM and isinstance(value, int):
                 self.alarm = lp.ALARMS[value] if value < len(lp.ALARMS) else str(value)
+                self._cancel_timer("_cancel_alarm")
+                if self.alarm != lp.ALARM_LOW_BATTERY:
+                    self._cancel_alarm = async_call_later(self.hass, ALARM_CLEAR_DELAY, self._alarm_over)
             elif dp.dp_id == lp.DP_BEEP_VOLUME and isinstance(value, int) and value < len(lp.BEEP_VOLUMES):
                 self.beep_volume = lp.BEEP_VOLUMES[value]
             elif dp.dp_id == lp.DP_AUTO_LOCK:
@@ -529,6 +535,13 @@ class TuyaLockDevice:
         self._unlocked_until = self.last_unlock_time + timedelta(seconds=self.relock_delay)
         self._cancel_timer("_cancel_relock")
         self._cancel_relock = async_call_later(self.hass, self.relock_delay + 0.1, self._relocked)
+
+    @callback
+    def _alarm_over(self, _now: datetime) -> None:
+        """A wrong finger or code is over: back to no alarm (low battery stays until replaced)."""
+        self._cancel_alarm = None
+        self.alarm = None
+        self._notify()
 
     @callback
     def _relocked(self, _now: datetime) -> None:
