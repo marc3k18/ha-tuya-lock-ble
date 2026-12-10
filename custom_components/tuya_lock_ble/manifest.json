@@ -25,5 +25,5 @@
   "requirements": [
     "tuya-device-sharing-sdk>=0.2.1"
   ],
-  "version": "2026.12.4"
+  "version": "2026.12.5"
 }

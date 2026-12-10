@@ -31,6 +31,9 @@ PASSAGE_MAX_RETRIES: Final = 2
 REFRESH_INTERVAL: Final = 6 * 3600
 # The lock adds its own unlock record (fingerprint or remote) right after a remote unlock.
 REMOTE_ECHO_WINDOW: Final = 10.0
+# Right after the login the lock answers the status request with the last value of every data
+# point, last unlock included: an untimed unlock record in this window is not a new unlock.
+STATUS_WINDOW: Final = 5.0
 
 # Connection: one more login after a lock that connects but does not answer.
 LOGIN_RETRY_DELAY: Final = 1.0

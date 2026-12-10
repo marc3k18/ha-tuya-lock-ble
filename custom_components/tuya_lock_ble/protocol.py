@@ -394,6 +394,26 @@ def decode_dps(code: int, data: bytes) -> list[DataPoint]:
     return []
 
 
+def report_time(code: int, data: bytes) -> float | None:
+    """When the lock says a timed report happened (Unix seconds), or None for an untimed report."""
+    if code in (Code.RECEIVE_TIME_DP, Code.RECEIVE_SIGN_TIME_DP):
+        block = data[3:] if code == Code.RECEIVE_SIGN_TIME_DP else data
+    elif code == Code.RECEIVE_TIME_DP_V4:
+        block = data[6:]
+    else:
+        return None
+    if not block:
+        return None
+    if block[0] == 0:
+        digits = block[1:14]
+        if len(digits) != 13 or not digits.isdigit():
+            return None
+        return int(digits) / 1000
+    if len(block) < 5:
+        return None
+    return float(struct.unpack(">I", block[1:5])[0])
+
+
 def report_ack(code: int, data: bytes) -> bytes | None:
     """Payload acknowledging a report, or None when no reply is expected."""
     if code in (Code.RECEIVE_SIGN_DP, Code.RECEIVE_SIGN_TIME_DP) and len(data) >= 3:

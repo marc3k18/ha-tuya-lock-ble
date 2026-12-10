@@ -137,6 +137,78 @@ async def test_reports_from_the_lock(
     await _idle(hass)
 
 
+async def test_last_unlock_in_the_status_is_not_a_new_unlock(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    fake_lock: FakeLock,
+    bluetooth_callbacks: dict[str, Callable],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Every refresh the lock repeats its last unlock with the status: no unlock each time."""
+    mock_restore_cache(
+        hass, [State(LAST_UNLOCK, "fingerprint", {"user": 100, "time": "2026-12-07T09:05:55+00:00"})]
+    )
+    fake_lock.status.append(_value(lp.DP_UNLOCK_FINGERPRINT, 100))
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    bluetooth_callbacks["advertisement"](LOCK_INFO, None)
+    await hass.async_block_till_done()
+    assert hass.states.get(CONNECTED).state == STATE_ON
+    assert hass.states.get(LOCK).state == LockState.LOCKED
+    assert hass.states.get(LAST_UNLOCK).attributes["time"] == "2026-12-07T09:05:55+00:00"
+    await _idle(hass)
+
+    # The periodic refresh: same record again, still nothing new.
+    freezer.tick(timedelta(hours=6))
+    mock_config_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(CONNECTED).state == STATE_ON
+    assert hass.states.get(LOCK).state == LockState.LOCKED
+    assert hass.states.get(LAST_UNLOCK).attributes["time"] == "2026-12-07T09:05:55+00:00"
+    await _idle(hass)
+
+    # Another user in the status is shown, without a time and without unlocking.
+    fake_lock.status[-1] = _value(lp.DP_UNLOCK_FINGERPRINT, 3)
+    freezer.tick(timedelta(hours=6))
+    mock_config_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(LAST_UNLOCK).attributes["user"] == 3
+    assert hass.states.get(LAST_UNLOCK).attributes["time"] is None
+    assert hass.states.get(LOCK).state == LockState.LOCKED
+
+    # Once the status is read, an untimed record is a real unlock.
+    freezer.tick(10)
+    fake_lock.report([_value(lp.DP_UNLOCK_FINGERPRINT, 3)])
+    await hass.async_block_till_done()
+    assert hass.states.get(LOCK).state == LockState.UNLOCKED
+    assert hass.states.get(LAST_UNLOCK).attributes["time"] is not None
+    await _idle(hass)
+
+
+async def test_timed_unlock_record(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock, freezer: FrozenDateTimeFactory
+) -> None:
+    """A timed record keeps the lock's time, and the same record sent again is ignored."""
+    freezer.tick(10)
+    when = dt_util.utcnow() - timedelta(minutes=5)
+    record = b"\x00" + str(int(when.timestamp() * 1000)).encode() + bytes([12, 2, 4, 0, 0, 0, 7])
+    fake_lock.send(p.Code.RECEIVE_TIME_DP, record)
+    await hass.async_block_till_done()
+    assert hass.states.get(LAST_UNLOCK).attributes["user"] == 7
+    assert dt_util.parse_datetime(hass.states.get(LAST_UNLOCK).attributes["time"]) == when.replace(
+        microsecond=when.microsecond // 1000 * 1000
+    )
+    # Five minutes old: the lock relocked long ago.
+    assert hass.states.get(LOCK).state == LockState.LOCKED
+    seen = setup_entry.runtime_data.last_unlock_time
+    freezer.tick(60)
+    fake_lock.send(p.Code.RECEIVE_TIME_DP, record)
+    await hass.async_block_till_done()
+    assert setup_entry.runtime_data.last_unlock_time == seen
+    await _idle(hass)
+
+
 async def test_time_requests_and_bad_frames(
     hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock
 ) -> None:

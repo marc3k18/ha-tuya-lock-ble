@@ -38,6 +38,7 @@ from .const import (
     REMOTE_ECHO_WINDOW,
     REMOTE_TIMEOUT,
     RESPONSE_TIMEOUT,
+    STATUS_WINDOW,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -127,6 +128,7 @@ class TuyaLockDevice:
         self._passage_retries = 0
         self._last_record: datetime | None = None
         self._remote_unlocked_at: datetime | None = None
+        self._status_until: datetime | None = None
         self._connect_lock = asyncio.Lock()
         self._command_lock = asyncio.Lock()
         self._listeners: list[Callable[[], None]] = []
@@ -325,6 +327,7 @@ class TuyaLockDevice:
         _LOGGER.debug(
             "%s: logged in, firmware %s, protocol %s", self.address, self.firmware, self.protocol_version
         )
+        self._status_until = dt_util.utcnow() + timedelta(seconds=STATUS_WINDOW)
         try:
             await self._request(p.Code.DEVICE_STATUS, b"", p.Security.SESSION)
         except (BleakError, TimeoutError) as err:
@@ -445,7 +448,9 @@ class TuyaLockDevice:
         if ack is not None:
             self._reply(frame, ack)
         if points:
-            self._apply(points)
+            seconds = p.report_time(frame.code, frame.data)
+            when = dt_util.utc_from_timestamp(seconds) if seconds is not None else None
+            self._apply(points, when, frame.code)
         self._schedule_idle()
 
     @callback
@@ -459,7 +464,7 @@ class TuyaLockDevice:
         self.hass.async_create_background_task(_send_reply(), "tuya_lock_ble reply")
 
     @callback
-    def _apply(self, points: list[p.DataPoint]) -> None:
+    def _apply(self, points: list[p.DataPoint], when: datetime | None = None, code: int = 0) -> None:
         for dp in points:
             _LOGGER.debug("%s: DP %s = %s", self.address, dp.dp_id, dp.value)
             value = dp.value
@@ -478,15 +483,46 @@ class TuyaLockDevice:
                 if self.auto_lock:
                     self._check_passage_guard()
             elif dp.dp_id in lp.UNLOCK_METHODS and isinstance(value, int):
+                _LOGGER.debug(
+                    "%s: unlock record 0x%04x, time %s", self.address, code, when.isoformat() if when else None
+                )
                 if self._is_remote_echo(dp.dp_id):
                     _LOGGER.debug("%s: unlock record right after our unlock, ignored", self.address)
                     continue
-                self._unlocked(lp.UNLOCK_METHODS[dp.dp_id], value)
+                if self._is_old_record(when):
+                    _LOGGER.debug("%s: unlock record already known, ignored", self.address)
+                    continue
+                if when is None and self._in_status_reply():
+                    self._status_unlock(lp.UNLOCK_METHODS[dp.dp_id], value)
+                    continue
+                self._unlocked(lp.UNLOCK_METHODS[dp.dp_id], value, when)
             elif dp.dp_id == lp.DP_REMOTE_KEY and isinstance(value, bytes):
                 reply = lp.parse_remote_reply(value)
                 if reply and self._remote_reply and not self._remote_reply.done():
                     self._remote_reply.set_result(reply)
         self._notify()
+
+    def _in_status_reply(self) -> bool:
+        return self._status_until is not None and dt_util.utcnow() <= self._status_until
+
+    def _is_old_record(self, when: datetime | None) -> bool:
+        """True for a timed record that is not newer than the last unlock we know."""
+        known = self.last_unlock_time
+        return when is not None and known is not None and when <= known
+
+    @callback
+    def _status_unlock(self, method: str, user: int | None) -> None:
+        """The last unlock the lock remembers, read with the status: not a new unlock.
+
+        A different method or user is shown, without a time since the lock does not give one.
+        """
+        if method == self.last_unlock_method and user == self.last_unlock_user:
+            _LOGGER.debug("%s: last unlock in the status, already known", self.address)
+            return
+        _LOGGER.debug("%s: last unlock in the status is %s #%s", self.address, method, user)
+        self.last_unlock_method = method
+        self.last_unlock_user = user
+        self.last_unlock_time = None
 
     def _is_remote_echo(self, dp_id: int) -> bool:
         """True for the record the lock adds right after our remote unlock (fingerprint or remote)."""
@@ -526,12 +562,14 @@ class TuyaLockDevice:
         self.hass.async_create_background_task(_again(), "tuya_lock_ble passage guard")
 
     @callback
-    def _unlocked(self, method: str, user: int | None) -> None:
+    def _unlocked(self, method: str, user: int | None, when: datetime | None = None) -> None:
+        now = dt_util.utcnow()
         if method != LAST_UNLOCK_HOME_ASSISTANT:
-            self._last_record = dt_util.utcnow()
+            self._last_record = now
         self.last_unlock_method = method
         self.last_unlock_user = user
-        self.last_unlock_time = dt_util.utcnow()
+        # A timed record keeps the lock's own time; a record from the future is taken as now.
+        self.last_unlock_time = min(when, now) if when is not None else now
         self._unlocked_until = self.last_unlock_time + timedelta(seconds=self.relock_delay)
         self._cancel_timer("_cancel_relock")
         self._cancel_relock = async_call_later(self.hass, self.relock_delay + 0.1, self._relocked)
