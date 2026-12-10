@@ -103,6 +103,7 @@ async def test_unavailable_until_heard(
 async def test_reports_from_the_lock(
     hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock, freezer: FrozenDateTimeFactory
 ) -> None:
+    freezer.tick(10)  # after the status read
     fake_lock.report([_value(lp.DP_UNLOCK_FINGERPRINT, 2)])
     await hass.async_block_till_done()
     assert hass.states.get(LAST_UNLOCK).state == "fingerprint"
@@ -339,6 +340,7 @@ async def test_always_open(hass: HomeAssistant, setup_entry: MockConfigEntry, fa
 async def test_always_open_cancelled_at_the_door(
     hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock, freezer: FrozenDateTimeFactory
 ) -> None:
+    freezer.tick(10)  # after the status read
     await hass.services.async_call(SWITCH_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: SWITCH}, blocking=True)
     freezer.tick(2)
     async_fire_time_changed(hass)

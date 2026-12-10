@@ -483,24 +483,24 @@ class TuyaLockDevice:
                 if self.auto_lock:
                     self._check_passage_guard()
             elif dp.dp_id in lp.UNLOCK_METHODS and isinstance(value, int):
-                _LOGGER.debug(
-                    "%s: unlock record 0x%04x, time %s", self.address, code, when.isoformat() if when else None
-                )
-                if self._is_remote_echo(dp.dp_id):
-                    _LOGGER.debug("%s: unlock record right after our unlock, ignored", self.address)
-                    continue
-                if self._is_old_record(when):
-                    _LOGGER.debug("%s: unlock record already known, ignored", self.address)
-                    continue
-                if when is None and self._in_status_reply():
-                    self._status_unlock(lp.UNLOCK_METHODS[dp.dp_id], value)
-                    continue
-                self._unlocked(lp.UNLOCK_METHODS[dp.dp_id], value, when)
+                self._unlock_record(dp.dp_id, value, when, code)
             elif dp.dp_id == lp.DP_REMOTE_KEY and isinstance(value, bytes):
                 reply = lp.parse_remote_reply(value)
                 if reply and self._remote_reply and not self._remote_reply.done():
                     self._remote_reply.set_result(reply)
         self._notify()
+
+    @callback
+    def _unlock_record(self, dp_id: int, user: int, when: datetime | None, code: int) -> None:
+        _LOGGER.debug("%s: unlock record 0x%04x, time %s", self.address, code, when)
+        if self._is_remote_echo(dp_id):
+            _LOGGER.debug("%s: unlock record right after our unlock, ignored", self.address)
+        elif self._is_old_record(when):
+            _LOGGER.debug("%s: unlock record already known, ignored", self.address)
+        elif when is None and self._in_status_reply():
+            self._status_unlock(lp.UNLOCK_METHODS[dp_id], user)
+        else:
+            self._unlocked(lp.UNLOCK_METHODS[dp_id], user, when)
 
     def _in_status_reply(self) -> bool:
         return self._status_until is not None and dt_util.utcnow() <= self._status_until
