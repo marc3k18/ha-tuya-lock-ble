@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from homeassistant.components import bluetooth
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
@@ -34,4 +35,30 @@ async def async_get_config_entry_diagnostics(
             "last_unlock_user": device.last_unlock_user,
             "is_locked": device.is_locked,
         },
+        "connection": {
+            "advertising": device.advertising,
+            "connection_ok": device.connection_ok,
+            "last_error": device.last_error,
+            "last_error_time": device.last_error_time.isoformat() if device.last_error_time else None,
+        },
+        "recovery": {
+            "scheduled": device.recovery_scheduled,
+            "running": device.recovering,
+            "next_delay": device.next_recovery_delay,
+            "pending_command": device.pending.label if device.pending else None,
+            "pending_since": device.pending.when.isoformat() if device.pending else None,
+        },
+        "reachability": _reachability(hass, device.address),
     }
+
+
+def _reachability(hass: HomeAssistant, address: str) -> str | None:
+    """Home Assistant's own explanation of why the lock may not be reachable (recent versions only)."""
+    explain = getattr(bluetooth, "async_address_reachability_diagnostics", None)
+    intent = getattr(bluetooth, "BluetoothReachabilityIntent", None)
+    if explain is None or intent is None:
+        return None
+    try:
+        return explain(hass, address, intent.CONNECTION)
+    except Exception as err:
+        return f"unavailable: {err}"

@@ -153,6 +153,18 @@ def test_decode_dps_v3_time() -> None:
     assert p.decode_dps(p.Code.RECEIVE_TIME_DP, b"") == []
 
 
+def test_report_time() -> None:
+    dp = bytes([12, 2, 4, 0, 0, 0, 100])
+    assert p.report_time(p.Code.RECEIVE_TIME_DP, b"\x00" + b"1765000000500" + dp) == 1765000000.5
+    seconds = b"\x01" + (1765000000).to_bytes(4, "big")
+    assert p.report_time(p.Code.RECEIVE_SIGN_TIME_DP, b"\x00\x01\x00" + seconds + dp) == 1765000000
+    assert p.report_time(p.Code.RECEIVE_TIME_DP_V4, bytes([0, 0, 0, 1, 0, 0]) + seconds) == 1765000000
+    assert p.report_time(p.Code.RECEIVE_DP, dp) is None
+    assert p.report_time(p.Code.RECEIVE_TIME_DP, b"") is None
+    assert p.report_time(p.Code.RECEIVE_TIME_DP, b"\x00abc") is None
+    assert p.report_time(p.Code.RECEIVE_TIME_DP, b"\x01\x00") is None
+
+
 def test_decode_dps_v4() -> None:
     header = bytes([0, 0, 0, 1, 0, 0])
     dp = struct.pack(">HBH", 8, 2, 4) + (33).to_bytes(4, "big")

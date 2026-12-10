@@ -3,28 +3,42 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
+from typing import Any
 
 from bleak.exc import BleakError
-from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+from bleak_retry_connector import (
+    BleakClientWithServiceCache,
+    close_stale_connections_by_address,
+    establish_connection,
+)
 from homeassistant.components import bluetooth
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from . import lock_protocol as lp, protocol as p
 from .const import (
+    ALARM_CLEAR_DELAY,
+    DOMAIN,
     IDLE_DISCONNECT,
     LAST_UNLOCK_HOME_ASSISTANT,
+    LOGIN_RETRY_DELAY,
     PASSAGE_GUARD,
     PASSAGE_MAX_RETRIES,
     PASSAGE_SETTLE_DELAY,
     PASSAGE_SETTLE_TIMEOUT,
+    PENDING_MAX_AGE,
+    RECOVERY_CONNECT_ATTEMPTS,
+    RECOVERY_DELAYS,
+    RECOVERY_ON_RETURN,
     REMOTE_ECHO_WINDOW,
     REMOTE_TIMEOUT,
     RESPONSE_TIMEOUT,
+    STATUS_WINDOW,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,6 +50,33 @@ class TuyaLockError(Exception):
 
 class TuyaLockAuthError(TuyaLockError):
     """The lock rejected the credentials."""
+
+
+class TuyaLockNoAnswer(TuyaLockError):
+    """The lock accepted the connection but did not answer the login."""
+
+
+class TuyaLockLoginTimeout(TuyaLockAuthError, TuyaLockNoAnswer):
+    """No answer to the login key: a wrong local key, or a lock that ignored the login."""
+
+
+class TuyaLockRefused(TuyaLockError):
+    """The lock answered and refused the command: sending it again would not help."""
+
+
+def _adapter_lock(hass: HomeAssistant) -> asyncio.Lock:
+    """One connection attempt at a time across locks, so they do not crowd the adapter."""
+    domain_data: dict[str, Any] = hass.data.setdefault(DOMAIN, {})
+    return domain_data.setdefault("connect_lock", asyncio.Lock())
+
+
+@dataclass(frozen=True)
+class PendingCommand:
+    """A command that failed because the lock did not answer. Sent again once it answers."""
+
+    label: str
+    run: Callable[[], Awaitable[None]]
+    when: datetime
 
 
 class TuyaLockDevice:
@@ -87,13 +128,25 @@ class TuyaLockDevice:
         self._passage_retries = 0
         self._last_record: datetime | None = None
         self._remote_unlocked_at: datetime | None = None
+        self._status_until: datetime | None = None
         self._connect_lock = asyncio.Lock()
         self._command_lock = asyncio.Lock()
         self._listeners: list[Callable[[], None]] = []
         self._cancel_idle: CALLBACK_TYPE | None = None
         self._cancel_relock: CALLBACK_TYPE | None = None
+        self._cancel_alarm: CALLBACK_TYPE | None = None
         self._connect_task: asyncio.Task[None] | None = None
         self._closing = False
+
+        # Recovery of a lock that stopped answering while it still advertises.
+        self.connection_ok: bool | None = None
+        self.last_error: str | None = None
+        self.last_error_time: datetime | None = None
+        self.pending: PendingCommand | None = None
+        self._recovery_step = 0
+        self._cancel_recovery: CALLBACK_TYPE | None = None
+        self._recovering = False
+        self._closed = False
 
     # ------------------------------------------------------------ state
 
@@ -138,12 +191,21 @@ class TuyaLockDevice:
     @callback
     def async_handle_advertisement(self, info: bluetooth.BluetoothServiceInfoBleak) -> None:
         """The lock advertises: it is free (no phone connected) and in range."""
-        changed = not self.seen or self.rssi != info.rssi
+        returned = not self.seen
+        changed = returned or self.rssi != info.rssi
         self.seen = True
         self.rssi = info.rssi
-        first_read = self.battery is None and self.auto_lock is None
-        if (self.keep_connected or first_read) and not self.connected and not self._connecting:
-            self._start_connect()
+        if self.connection_ok is False or self.pending is not None:
+            # The lock failed: the recovery schedule reconnects, not every advertisement.
+            if returned and not self._recovering:
+                # Back in range: try again soon instead of waiting for the backoff.
+                _LOGGER.debug("%s: advertising again, recovery in %s s", self.address, RECOVERY_ON_RETURN)
+                self._recovery_step = 0
+                self._schedule_recovery(RECOVERY_ON_RETURN)
+        else:
+            first_read = self.battery is None and self.auto_lock is None
+            if (self.keep_connected or first_read) and not self.connected and not self._connecting:
+                self._start_connect()
         if changed:
             self._notify()
 
@@ -168,10 +230,15 @@ class TuyaLockDevice:
             await self.async_connect()
         except TuyaLockError as err:
             _LOGGER.debug("%s: connection failed: %s", self.address, err)
+            self._failed(err)
+        else:
+            self._mark_answering()
 
     @callback
     def async_refresh(self) -> None:
         """Periodic refresh: connect long enough to read the status."""
+        if self.connection_ok is False:
+            return  # the recovery schedule is already trying
         if not self.connected and not self._connecting:
             self._start_connect()
 
@@ -183,9 +250,30 @@ class TuyaLockDevice:
             if self.connected:
                 return
             self._closing = False
-            ble_device = bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
-            if ble_device is None:
-                raise TuyaLockError("lock not found, close the phone app and touch the keypad")
+            try:
+                await self._async_open()
+            except TuyaLockNoAnswer as err:
+                # Some locks ignore a login now and then; a fresh connection gets an answer.
+                _LOGGER.debug("%s: %s, connecting once more", self.address, err)
+                await asyncio.sleep(LOGIN_RETRY_DELAY)
+                await self._async_open()
+        self._schedule_idle()
+        self._notify()
+
+    async def _async_open(self) -> None:
+        """One connection and login. The client is dropped if the login fails."""
+        ble_device = bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
+        if ble_device is None:
+            raise TuyaLockError("lock not found, close the phone app and touch the keypad")
+        # Background attempts stay short so they never hold the adapter for long.
+        attempts: dict[str, int] = {"max_attempts": RECOVERY_CONNECT_ATTEMPTS} if self._recovering else {}
+        async with _adapter_lock(self.hass):
+            # The adapter sometimes keeps a dead link to the lock, which then refuses new connections.
+            try:
+                await close_stale_connections_by_address(self.address)
+            except Exception:
+                _LOGGER.debug("%s: could not close stale connections", self.address, exc_info=True)
+            # No timeout around this call: each attempt has its own, and the next ones must run.
             try:
                 client = await establish_connection(
                     BleakClientWithServiceCache,
@@ -196,6 +284,7 @@ class TuyaLockDevice:
                         bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
                         or ble_device
                     ),
+                    **attempts,
                 )
             except (BleakError, TimeoutError) as err:
                 raise TuyaLockError(f"cannot connect: {err}") from err
@@ -204,8 +293,6 @@ class TuyaLockDevice:
             except BaseException:
                 await self._async_drop(client)
                 raise
-        self._schedule_idle()
-        self._notify()
 
     async def _async_login(self, client: BleakClientWithServiceCache) -> None:
         found = {str(char.uuid).lower() for service in client.services for char in service.characteristics}
@@ -223,7 +310,7 @@ class TuyaLockDevice:
         except (BleakError, p.ProtocolError) as err:
             raise TuyaLockError(f"device info failed: {err}") from err
         except TimeoutError as err:
-            raise TuyaLockAuthError("no answer to the login key, check the local key") from err
+            raise TuyaLockLoginTimeout("no answer to the login key, check the local key") from err
         self._version = info.protocol_version
         self.firmware = info.device_version
         self.protocol_version = info.protocol_version_str
@@ -231,13 +318,16 @@ class TuyaLockDevice:
         payload = p.pair_payload(self._uuid, self._local_key, self._device_id)
         try:
             reply = await self._request(p.Code.PAIR, payload, p.Security.SESSION)
-        except (BleakError, TimeoutError) as err:
+        except TimeoutError as err:
+            raise TuyaLockNoAnswer("no answer to the login") from err
+        except BleakError as err:
             raise TuyaLockError(f"login failed: {err}") from err
         if not reply.data or reply.data[0] not in (p.PairResult.OK, p.PairResult.ALREADY_BOUND):
             raise TuyaLockAuthError("the lock rejected the login, check the UUID and device ID")
         _LOGGER.debug(
             "%s: logged in, firmware %s, protocol %s", self.address, self.firmware, self.protocol_version
         )
+        self._status_until = dt_util.utcnow() + timedelta(seconds=STATUS_WINDOW)
         try:
             await self._request(p.Code.DEVICE_STATUS, b"", p.Security.SESSION)
         except (BleakError, TimeoutError) as err:
@@ -259,7 +349,10 @@ class TuyaLockDevice:
 
     async def async_shutdown(self) -> None:
         """Stop everything (unload or Home Assistant stop)."""
+        self._closed = True
+        self._stop_recovery()
         self._cancel_timer("_cancel_relock")
+        self._cancel_timer("_cancel_alarm")
         if self._connect_task is not None:
             self._connect_task.cancel()
         await self.async_disconnect()
@@ -355,7 +448,9 @@ class TuyaLockDevice:
         if ack is not None:
             self._reply(frame, ack)
         if points:
-            self._apply(points)
+            seconds = p.report_time(frame.code, frame.data)
+            when = dt_util.utc_from_timestamp(seconds) if seconds is not None else None
+            self._apply(points, when, frame.code)
         self._schedule_idle()
 
     @callback
@@ -369,7 +464,7 @@ class TuyaLockDevice:
         self.hass.async_create_background_task(_send_reply(), "tuya_lock_ble reply")
 
     @callback
-    def _apply(self, points: list[p.DataPoint]) -> None:
+    def _apply(self, points: list[p.DataPoint], when: datetime | None = None, code: int = 0) -> None:
         for dp in points:
             _LOGGER.debug("%s: DP %s = %s", self.address, dp.dp_id, dp.value)
             value = dp.value
@@ -377,6 +472,9 @@ class TuyaLockDevice:
                 self.battery = value
             elif dp.dp_id == lp.DP_ALARM and isinstance(value, int):
                 self.alarm = lp.ALARMS[value] if value < len(lp.ALARMS) else str(value)
+                self._cancel_timer("_cancel_alarm")
+                if self.alarm != lp.ALARM_LOW_BATTERY:
+                    self._cancel_alarm = async_call_later(self.hass, ALARM_CLEAR_DELAY, self._alarm_over)
             elif dp.dp_id == lp.DP_BEEP_VOLUME and isinstance(value, int) and value < len(lp.BEEP_VOLUMES):
                 self.beep_volume = lp.BEEP_VOLUMES[value]
             elif dp.dp_id == lp.DP_AUTO_LOCK:
@@ -385,15 +483,46 @@ class TuyaLockDevice:
                 if self.auto_lock:
                     self._check_passage_guard()
             elif dp.dp_id in lp.UNLOCK_METHODS and isinstance(value, int):
-                if self._is_remote_echo(dp.dp_id):
-                    _LOGGER.debug("%s: unlock record right after our unlock, ignored", self.address)
-                    continue
-                self._unlocked(lp.UNLOCK_METHODS[dp.dp_id], value)
+                self._unlock_record(dp.dp_id, value, when, code)
             elif dp.dp_id == lp.DP_REMOTE_KEY and isinstance(value, bytes):
                 reply = lp.parse_remote_reply(value)
                 if reply and self._remote_reply and not self._remote_reply.done():
                     self._remote_reply.set_result(reply)
         self._notify()
+
+    @callback
+    def _unlock_record(self, dp_id: int, user: int, when: datetime | None, code: int) -> None:
+        _LOGGER.debug("%s: unlock record 0x%04x, time %s", self.address, code, when)
+        if self._is_remote_echo(dp_id):
+            _LOGGER.debug("%s: unlock record right after our unlock, ignored", self.address)
+        elif self._is_old_record(when):
+            _LOGGER.debug("%s: unlock record already known, ignored", self.address)
+        elif when is None and self._in_status_reply():
+            self._status_unlock(lp.UNLOCK_METHODS[dp_id], user)
+        else:
+            self._unlocked(lp.UNLOCK_METHODS[dp_id], user, when)
+
+    def _in_status_reply(self) -> bool:
+        return self._status_until is not None and dt_util.utcnow() <= self._status_until
+
+    def _is_old_record(self, when: datetime | None) -> bool:
+        """True for a timed record that is not newer than the last unlock we know."""
+        known = self.last_unlock_time
+        return when is not None and known is not None and when <= known
+
+    @callback
+    def _status_unlock(self, method: str, user: int | None) -> None:
+        """The last unlock the lock remembers, read with the status: not a new unlock.
+
+        A different method or user is shown, without a time since the lock does not give one.
+        """
+        if method == self.last_unlock_method and user == self.last_unlock_user:
+            _LOGGER.debug("%s: last unlock in the status, already known", self.address)
+            return
+        _LOGGER.debug("%s: last unlock in the status is %s #%s", self.address, method, user)
+        self.last_unlock_method = method
+        self.last_unlock_user = user
+        self.last_unlock_time = None
 
     def _is_remote_echo(self, dp_id: int) -> bool:
         """True for the record the lock adds right after our remote unlock (fingerprint or remote)."""
@@ -433,15 +562,24 @@ class TuyaLockDevice:
         self.hass.async_create_background_task(_again(), "tuya_lock_ble passage guard")
 
     @callback
-    def _unlocked(self, method: str, user: int | None) -> None:
+    def _unlocked(self, method: str, user: int | None, when: datetime | None = None) -> None:
+        now = dt_util.utcnow()
         if method != LAST_UNLOCK_HOME_ASSISTANT:
-            self._last_record = dt_util.utcnow()
+            self._last_record = now
         self.last_unlock_method = method
         self.last_unlock_user = user
-        self.last_unlock_time = dt_util.utcnow()
+        # A timed record keeps the lock's own time; a record from the future is taken as now.
+        self.last_unlock_time = min(when, now) if when is not None else now
         self._unlocked_until = self.last_unlock_time + timedelta(seconds=self.relock_delay)
         self._cancel_timer("_cancel_relock")
         self._cancel_relock = async_call_later(self.hass, self.relock_delay + 0.1, self._relocked)
+
+    @callback
+    def _alarm_over(self, _now: datetime) -> None:
+        """A wrong finger or code is over: back to no alarm (low battery stays until replaced)."""
+        self._cancel_alarm = None
+        self.alarm = None
+        self._notify()
 
     @callback
     def _relocked(self, _now: datetime) -> None:
@@ -459,7 +597,7 @@ class TuyaLockDevice:
         except BleakError as err:
             raise TuyaLockError(f"write failed: {err}") from err
         if reply.data and reply.data[0] != 0:
-            raise TuyaLockError(f"the lock refused the command ({reply.data[0]})")
+            raise TuyaLockRefused(f"the lock refused the command ({reply.data[0]})")
 
     async def _async_command(self, points: list[p.DataPoint]) -> None:
         async with self._command_lock:
@@ -468,7 +606,26 @@ class TuyaLockDevice:
             self._schedule_idle()
 
     async def async_remote(self, unlock: bool = True) -> None:
-        """Unlock (or lock) with a one time code."""
+        """Unlock (or lock) with a one time code. A failed lock is sent again later, never an unlock."""
+        await self._async_user_command(
+            "unlock" if unlock else "lock", lambda: self._async_remote(unlock), replay=not unlock
+        )
+
+    async def async_set_passage_mode(self, enabled: bool) -> None:
+        """Keep the door open (or end it). Only ending it is sent again later."""
+        await self._async_user_command(
+            "always_open_on" if enabled else "always_open_off",
+            lambda: self._async_set_passage_mode(enabled),
+            replay=not enabled,
+        )
+
+    async def async_set_beep_volume(self, volume: str) -> None:
+        """Set the keypad beep volume."""
+        await self._async_user_command(
+            f"beep_volume {volume}", lambda: self._async_set_beep_volume(volume), replay=True
+        )
+
+    async def _async_remote(self, unlock: bool) -> None:
         async with self._command_lock:
             await self.async_connect()
             code = lp.new_code()
@@ -486,7 +643,7 @@ class TuyaLockDevice:
                     reason = lp.RemoteResult(reply.result).name.lower()
                 except ValueError:
                     reason = str(reply.result)
-                raise TuyaLockError(f"the lock refused the command: {reason}")
+                raise TuyaLockRefused(f"the lock refused the command: {reason}")
             if unlock:
                 self._remote_unlocked_at = dt_util.utcnow()
                 self._unlocked(LAST_UNLOCK_HOME_ASSISTANT, None)
@@ -495,7 +652,7 @@ class TuyaLockDevice:
             self._notify()
             self._schedule_idle()
 
-    async def async_set_passage_mode(self, enabled: bool) -> None:
+    async def _async_set_passage_mode(self, enabled: bool) -> None:
         """Keep the door open (or end it).
 
         The lock cancels the mode on every verified unlock, so to turn it on we unlock
@@ -503,7 +660,7 @@ class TuyaLockDevice:
         """
         if enabled:
             self._auto_lock_reported.clear()
-            await self.async_remote(unlock=True)
+            await self._async_remote(unlock=True)
             # The lock cancels the mode a moment after the unlock and reports it.
             # Writing before that report would be undone, so wait for it.
             try:
@@ -521,8 +678,128 @@ class TuyaLockDevice:
             self._unlocked_until = None
         self._notify()
 
-    async def async_set_beep_volume(self, volume: str) -> None:
-        """Set the keypad beep volume."""
+    async def _async_set_beep_volume(self, volume: str) -> None:
         await self._async_command([lp.enum_point(lp.DP_BEEP_VOLUME, lp.BEEP_VOLUMES.index(volume))])
         self.beep_volume = volume
         self._notify()
+
+    # ------------------------------------------------------------ recovery
+
+    @property
+    def advertising(self) -> bool:
+        """True while Home Assistant hears the lock."""
+        return self.seen
+
+    @property
+    def recovery_scheduled(self) -> bool:
+        """True while a background attempt is waiting to run."""
+        return self._cancel_recovery is not None
+
+    @property
+    def recovering(self) -> bool:
+        """True while a background attempt runs."""
+        return self._recovering
+
+    @property
+    def next_recovery_delay(self) -> int:
+        """Delay before the next background attempt, in seconds."""
+        return RECOVERY_DELAYS[min(self._recovery_step, len(RECOVERY_DELAYS) - 1)]
+
+    async def _async_user_command(
+        self, label: str, run: Callable[[], Awaitable[None]], *, replay: bool
+    ) -> None:
+        """Run a command asked by the user. Any new command cancels the one waiting to be sent again."""
+        self.pending = None
+        try:
+            await run()
+        except TuyaLockError as err:
+            if self._failed(err) and replay:
+                _LOGGER.debug("%s: %s will be sent again once the lock answers", self.address, label)
+                self.pending = PendingCommand(label, run, dt_util.utcnow())
+            self._notify()
+            raise
+        self._mark_answering()
+
+    @callback
+    def _failed(self, err: TuyaLockError) -> bool:
+        """Record a failure. Return True when the lock did not answer (worth trying again later)."""
+        self.last_error = str(err)
+        self.last_error_time = dt_util.utcnow()
+        if isinstance(err, TuyaLockRefused):
+            return False
+        if isinstance(err, TuyaLockAuthError) and not isinstance(err, TuyaLockNoAnswer):
+            # The lock rejected the credentials: trying again changes nothing.
+            self.connection_ok = False
+            self._stop_recovery()
+            return False
+        self.connection_ok = False
+        if not self._recovering and self._cancel_recovery is None:
+            self._schedule_recovery()
+        return True
+
+    @callback
+    def _mark_answering(self) -> None:
+        if self.connection_ok is False:
+            _LOGGER.info("%s: the lock answers again", self.address)
+        self.connection_ok = True
+        self._recovery_step = 0
+        if self.pending is not None and not self._recovering:
+            # It answers again: send the waiting command now.
+            self._schedule_recovery(0)
+        elif self.pending is None:
+            self._cancel_timer("_cancel_recovery")
+
+    @callback
+    def _schedule_recovery(self, delay: float | None = None) -> None:
+        if self._closed:
+            return
+        self._cancel_timer("_cancel_recovery")
+        delay = self.next_recovery_delay if delay is None else delay
+        _LOGGER.debug("%s: next background attempt in %s s", self.address, delay)
+        self._cancel_recovery = async_call_later(
+            self.hass, delay, HassJob(self._async_recover, cancel_on_shutdown=True)
+        )
+
+    @callback
+    def _stop_recovery(self) -> None:
+        self._cancel_timer("_cancel_recovery")
+        self._recovery_step = 0
+        self.pending = None
+
+    def _take_pending(self) -> PendingCommand | None:
+        pending, self.pending = self.pending, None
+        if pending is not None and dt_util.utcnow() - pending.when > timedelta(seconds=PENDING_MAX_AGE):
+            _LOGGER.debug("%s: %s is too old to be sent again, dropped", self.address, pending.label)
+            return None
+        return pending
+
+    async def _async_recover(self, _now: datetime | None = None) -> None:
+        """One short attempt: send the waiting command again, or just connect and read the status."""
+        self._cancel_recovery = None
+        if self._closed or not self.advertising:
+            # Out of range or asleep: its next advertisement starts a new attempt.
+            return
+        pending = self._take_pending()
+        if self.connection_ok is not False and pending is None:
+            return
+        self._recovering = True
+        try:
+            if pending is not None:
+                _LOGGER.debug("%s: sending %s again", self.address, pending.label)
+                await pending.run()
+            else:
+                await self.async_connect()
+        except TuyaLockError as err:
+            _LOGGER.debug("%s: background attempt failed: %s", self.address, err)
+            if self._failed(err):
+                if pending is not None and self.pending is None:
+                    self.pending = pending
+                self._recovery_step += 1
+                self._schedule_recovery()
+            elif isinstance(err, TuyaLockRefused):
+                self._mark_answering()
+        else:
+            self._mark_answering()
+        finally:
+            self._recovering = False
+            self._notify()

@@ -4,13 +4,11 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import TuyaLockConfigEntry
-from .const import DOMAIN
 from .device import TuyaLockError
-from .entity import TuyaLockEntity
+from .entity import TuyaLockEntity, command_error
 
 PARALLEL_UPDATES = 1
 
@@ -44,8 +42,4 @@ class TuyaLockPassageMode(TuyaLockEntity, SwitchEntity):
         try:
             await self._device.async_set_passage_mode(enabled)
         except TuyaLockError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="command_failed",
-                translation_placeholders={"error": str(err)},
-            ) from err
+            raise command_error(self._device, err) from err

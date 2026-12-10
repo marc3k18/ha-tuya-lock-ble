@@ -5,13 +5,11 @@ from typing import Any
 
 from homeassistant.components.lock import LockEntity
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import TuyaLockConfigEntry
-from .const import DOMAIN
 from .device import TuyaLockError
-from .entity import TuyaLockEntity
+from .entity import TuyaLockEntity, command_error
 
 PARALLEL_UPDATES = 1
 
@@ -58,8 +56,4 @@ class TuyaLock(TuyaLockEntity, LockEntity):
         try:
             await command
         except TuyaLockError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="command_failed",
-                translation_placeholders={"error": str(err)},
-            ) from err
+            raise command_error(self._device, err) from err

@@ -24,11 +24,15 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    mock_restore_cache,
+)
 
 from custom_components.tuya_lock_ble import lock_protocol as lp, protocol as p
 from custom_components.tuya_lock_ble.const import CONF_KEEP_CONNECTED, CONF_RELOCK_DELAY
@@ -99,6 +103,7 @@ async def test_unavailable_until_heard(
 async def test_reports_from_the_lock(
     hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock, freezer: FrozenDateTimeFactory
 ) -> None:
+    freezer.tick(10)  # after the status read
     fake_lock.report([_value(lp.DP_UNLOCK_FINGERPRINT, 2)])
     await hass.async_block_till_done()
     assert hass.states.get(LAST_UNLOCK).state == "fingerprint"
@@ -129,7 +134,79 @@ async def test_reports_from_the_lock(
 
     fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x07")])
     await hass.async_block_till_done()
-    assert hass.states.get(ALARM).state == STATE_UNKNOWN
+    assert hass.states.get(ALARM).state == "none"
+    await _idle(hass)
+
+
+async def test_last_unlock_in_the_status_is_not_a_new_unlock(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    fake_lock: FakeLock,
+    bluetooth_callbacks: dict[str, Callable],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Every refresh the lock repeats its last unlock with the status: no unlock each time."""
+    mock_restore_cache(
+        hass, [State(LAST_UNLOCK, "fingerprint", {"user": 100, "time": "2026-12-07T09:05:55+00:00"})]
+    )
+    fake_lock.status.append(_value(lp.DP_UNLOCK_FINGERPRINT, 100))
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    bluetooth_callbacks["advertisement"](LOCK_INFO, None)
+    await hass.async_block_till_done()
+    assert hass.states.get(CONNECTED).state == STATE_ON
+    assert hass.states.get(LOCK).state == LockState.LOCKED
+    assert hass.states.get(LAST_UNLOCK).attributes["time"] == "2026-12-07T09:05:55+00:00"
+    await _idle(hass)
+
+    # The periodic refresh: same record again, still nothing new.
+    freezer.tick(timedelta(hours=6))
+    mock_config_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(CONNECTED).state == STATE_ON
+    assert hass.states.get(LOCK).state == LockState.LOCKED
+    assert hass.states.get(LAST_UNLOCK).attributes["time"] == "2026-12-07T09:05:55+00:00"
+    await _idle(hass)
+
+    # Another user in the status is shown, without a time and without unlocking.
+    fake_lock.status[-1] = _value(lp.DP_UNLOCK_FINGERPRINT, 3)
+    freezer.tick(timedelta(hours=6))
+    mock_config_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(LAST_UNLOCK).attributes["user"] == 3
+    assert hass.states.get(LAST_UNLOCK).attributes["time"] is None
+    assert hass.states.get(LOCK).state == LockState.LOCKED
+
+    # Once the status is read, an untimed record is a real unlock.
+    freezer.tick(10)
+    fake_lock.report([_value(lp.DP_UNLOCK_FINGERPRINT, 3)])
+    await hass.async_block_till_done()
+    assert hass.states.get(LOCK).state == LockState.UNLOCKED
+    assert hass.states.get(LAST_UNLOCK).attributes["time"] is not None
+    await _idle(hass)
+
+
+async def test_timed_unlock_record(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock, freezer: FrozenDateTimeFactory
+) -> None:
+    """A timed record keeps the lock's time, and the same record sent again is ignored."""
+    freezer.tick(10)
+    when = dt_util.utcnow() - timedelta(minutes=5)
+    record = b"\x00" + str(int(when.timestamp() * 1000)).encode() + bytes([12, 2, 4, 0, 0, 0, 7])
+    fake_lock.send(p.Code.RECEIVE_TIME_DP, record)
+    await hass.async_block_till_done()
+    assert hass.states.get(LAST_UNLOCK).attributes["user"] == 7
+    assert dt_util.parse_datetime(hass.states.get(LAST_UNLOCK).attributes["time"]) == when.replace(
+        microsecond=when.microsecond // 1000 * 1000
+    )
+    # Five minutes old: the lock relocked long ago.
+    assert hass.states.get(LOCK).state == LockState.LOCKED
+    seen = setup_entry.runtime_data.last_unlock_time
+    freezer.tick(60)
+    fake_lock.send(p.Code.RECEIVE_TIME_DP, record)
+    await hass.async_block_till_done()
+    assert setup_entry.runtime_data.last_unlock_time == seen
     await _idle(hass)
 
 
@@ -263,6 +340,7 @@ async def test_always_open(hass: HomeAssistant, setup_entry: MockConfigEntry, fa
 async def test_always_open_cancelled_at_the_door(
     hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock, freezer: FrozenDateTimeFactory
 ) -> None:
+    freezer.tick(10)  # after the status read
     await hass.services.async_call(SWITCH_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: SWITCH}, blocking=True)
     freezer.tick(2)
     async_fire_time_changed(hass)
@@ -394,4 +472,59 @@ async def test_diagnostics(hass: HomeAssistant, setup_entry: MockConfigEntry, fa
     assert diagnostics["entry"]["uuid"] == "**REDACTED**"
     assert diagnostics["lock"]["battery"] == 80
     assert diagnostics["lock"]["passage_mode"] is False
+    await _idle(hass)
+
+
+async def test_event_sensors_restored_after_restart(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    fake_lock: FakeLock,
+    bluetooth_callbacks: dict[str, Callable],
+) -> None:
+    mock_restore_cache(
+        hass,
+        [
+            State(ALARM, "low_battery"),
+            State(LAST_UNLOCK, "fingerprint", {"user": 100, "time": "2026-12-07T09:05:55+00:00"}),
+        ],
+    )
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    bluetooth_callbacks["advertisement"](LOCK_INFO, None)
+    await hass.async_block_till_done()
+    assert hass.states.get(ALARM).state == "low_battery"
+    assert hass.states.get(LAST_UNLOCK).state == "fingerprint"
+    assert hass.states.get(LAST_UNLOCK).attributes["user"] == 100
+    assert hass.states.get(LAST_UNLOCK).attributes["time"] == "2026-12-07T09:05:55+00:00"
+    # A new report from the lock wins over the restored value.
+    fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x00")])
+    await hass.async_block_till_done()
+    assert hass.states.get(ALARM).state == "wrong_finger"
+    # A wrong finger is a moment: back to none a minute later.
+    await _idle(hass)
+    assert hass.states.get(ALARM).state == "none"
+    # Low battery stays.
+    fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x02")])
+    await hass.async_block_till_done()
+    await _idle(hass)
+    assert hass.states.get(ALARM).state == "low_battery"
+
+
+async def test_unknown_values_not_restored(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    fake_lock: FakeLock,
+    bluetooth_callbacks: dict[str, Callable],
+) -> None:
+    mock_restore_cache(hass, [State(ALARM, "wrong_finger"), State(LAST_UNLOCK, "fingerprint", {"user": "x"})])
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    bluetooth_callbacks["advertisement"](LOCK_INFO, None)
+    await hass.async_block_till_done()
+    # No alarm is "none", never unknown; a past wrong finger is not brought back.
+    assert hass.states.get(ALARM).state == "none"
+    assert hass.states.get(LAST_UNLOCK).attributes["user"] is None
+    assert hass.states.get(LAST_UNLOCK).attributes["time"] is None
     await _idle(hass)

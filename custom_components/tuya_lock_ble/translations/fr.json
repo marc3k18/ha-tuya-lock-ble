@@ -112,6 +112,7 @@
       "alarm": {
         "name": "Alarme",
         "state": {
+          "none": "Aucune",
           "wrong_finger": "Mauvaise empreinte",
           "wrong_password": "Mauvais code",
           "low_battery": "Pile faible"
@@ -130,6 +131,9 @@
   "exceptions": {
     "command_failed": {
       "message": "La serrure n'a pas accepté la commande : {error}"
+    },
+    "command_pending": {
+      "message": "La serrure ne répond pas ({error}). La commande sera renvoyée dès qu'elle répondra, pendant une heure au plus, sauf si une autre commande la remplace."
     }
   }
 }

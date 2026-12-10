@@ -112,6 +112,7 @@
       "alarm": {
         "name": "Alarm",
         "state": {
+          "none": "None",
           "wrong_finger": "Wrong fingerprint",
           "wrong_password": "Wrong password",
           "low_battery": "Low battery"
@@ -130,6 +131,9 @@
   "exceptions": {
     "command_failed": {
       "message": "The lock did not accept the command: {error}"
+    },
+    "command_pending": {
+      "message": "The lock does not answer ({error}). The command will be sent again as soon as it answers, for up to one hour, unless another command replaces it."
     }
   }
 }

@@ -47,6 +47,7 @@ UNLOCK_METHODS: dict[int, str] = {
 }
 
 ALARMS = ["wrong_finger", "wrong_password", "low_battery"]
+ALARM_LOW_BATTERY = "low_battery"
 BEEP_VOLUMES = ["mute", "low", "normal", "high"]
 
 ACTION_LOCK = 0x00

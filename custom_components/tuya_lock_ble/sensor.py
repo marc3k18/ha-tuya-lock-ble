@@ -6,20 +6,21 @@ from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
-    SensorEntity,
     SensorEntityDescription,
     SensorStateClass,
 )
 from homeassistant.const import PERCENTAGE, SIGNAL_STRENGTH_DECIBELS_MILLIWATT, EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from . import TuyaLockConfigEntry
-from .const import LAST_UNLOCK_HOME_ASSISTANT
+from .const import ALARM_NONE, LAST_UNLOCK_HOME_ASSISTANT
 from .device import TuyaLockDevice
 from .entity import TuyaLockEntity
-from .lock_protocol import ALARMS, UNLOCK_METHODS
+from .lock_protocol import ALARM_LOW_BATTERY, ALARMS, UNLOCK_METHODS
 
 PARALLEL_UPDATES = 0
 
@@ -30,11 +31,33 @@ class TuyaLockSensorDescription(SensorEntityDescription):
 
     value: Callable[[TuyaLockDevice], Any]
     attributes: Callable[[TuyaLockDevice], dict[str, Any]] | None = None
+    # The lock reports this value only when it changes (an event, not in the status):
+    # put the last known value back after a restart.
+    restore: Callable[[TuyaLockDevice, State], None] | None = None
 
 
 def _last_unlock_attributes(device: TuyaLockDevice) -> dict[str, Any]:
     time: datetime | None = device.last_unlock_time
     return {"user": device.last_unlock_user, "time": time.isoformat() if time else None}
+
+
+def _restore_last_unlock(device: TuyaLockDevice, state: State) -> None:
+    if device.last_unlock_method is not None or state.state not in [
+        *UNLOCK_METHODS.values(),
+        LAST_UNLOCK_HOME_ASSISTANT,
+    ]:
+        return
+    device.last_unlock_method = state.state
+    user = state.attributes.get("user")
+    device.last_unlock_user = user if isinstance(user, int) else None
+    time = state.attributes.get("time")
+    device.last_unlock_time = dt_util.parse_datetime(time) if isinstance(time, str) else None
+
+
+def _restore_alarm(device: TuyaLockDevice, state: State) -> None:
+    # Only low battery lasts; a wrong finger or code was a moment.
+    if device.alarm is None and state.state == ALARM_LOW_BATTERY:
+        device.alarm = state.state
 
 
 SENSORS = (
@@ -52,13 +75,15 @@ SENSORS = (
         options=[*UNLOCK_METHODS.values(), LAST_UNLOCK_HOME_ASSISTANT],
         value=lambda device: device.last_unlock_method,
         attributes=_last_unlock_attributes,
+        restore=_restore_last_unlock,
     ),
     TuyaLockSensorDescription(
         key="alarm",
         translation_key="alarm",
         device_class=SensorDeviceClass.ENUM,
-        options=ALARMS,
-        value=lambda device: device.alarm if device.alarm in ALARMS else None,
+        options=[ALARM_NONE, *ALARMS],
+        value=lambda device: device.alarm if device.alarm in ALARMS else ALARM_NONE,
+        restore=_restore_alarm,
     ),
     TuyaLockSensorDescription(
         key="signal",
@@ -80,7 +105,7 @@ async def async_setup_entry(
     async_add_entities(TuyaLockSensor(entry.runtime_data, entry, description) for description in SENSORS)
 
 
-class TuyaLockSensor(TuyaLockEntity, SensorEntity):
+class TuyaLockSensor(TuyaLockEntity, RestoreSensor):
     """One sensor of the lock."""
 
     entity_description: TuyaLockSensorDescription
@@ -91,6 +116,13 @@ class TuyaLockSensor(TuyaLockEntity, SensorEntity):
         """Initialize the sensor."""
         super().__init__(device, entry, description.key)
         self.entity_description = description
+
+    async def async_added_to_hass(self) -> None:
+        """Put back the last value of event sensors (the lock does not repeat them)."""
+        await super().async_added_to_hass()
+        restore = self.entity_description.restore
+        if restore is not None and (state := await self.async_get_last_state()) is not None:
+            restore(self._device, state)
 
     @property
     def native_value(self) -> Any:

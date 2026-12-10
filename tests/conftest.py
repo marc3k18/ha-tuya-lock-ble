@@ -99,6 +99,10 @@ class FakeLock:
         ]
         self.pair_result = p.PairResult.OK
         self.answer_device_info = True
+        self.ignore_logins = 0
+        self.ignore_pairs = 0
+        self.connect_error: Exception | None = None
+        self.connect_kwargs: list[dict] = []
         self.answer_pair = True
         self.answer_status = True
         self.answer_writes = True
@@ -149,11 +153,15 @@ class FakeLock:
             self.replies.append(frame)
             return
         if frame.code == p.Code.DEVICE_INFO:
-            if self.answer_device_info:
+            if self.ignore_logins:
+                self.ignore_logins -= 1
+            elif self.answer_device_info:
                 info = bytes([1, 0, 3, 0, 0, 1]) + SRAND + bytes([1, 0]) + bytes(32)
                 self.send(p.Code.DEVICE_INFO, info, frame.sn, p.Security.LOGIN)
         elif frame.code == p.Code.PAIR:
-            if self.answer_pair:
+            if self.ignore_pairs:
+                self.ignore_pairs -= 1
+            elif self.answer_pair:
                 self.send(p.Code.PAIR, bytes([self.pair_result]), frame.sn)
         elif frame.code == p.Code.DEVICE_STATUS:
             if self.answer_status:
@@ -212,13 +220,19 @@ def fake_lock() -> Generator[FakeLock]:
     """Patch the Bluetooth connection with a fake lock."""
     lock = FakeLock()
 
-    async def connect(_cls, _device, _name, disconnected_callback, **_kwargs):
+    async def connect(_cls, _device, _name, disconnected_callback, **kwargs):
+        lock.connect_kwargs.append(kwargs)
+        if lock.connect_error is not None:
+            raise lock.connect_error
+        lock.reassembler.reset()
         lock.is_connected = True
         lock.disconnected_callback = disconnected_callback
         return lock
 
     with (
         patch("custom_components.tuya_lock_ble.device.establish_connection", side_effect=connect),
+        patch("custom_components.tuya_lock_ble.device.close_stale_connections_by_address") as close_stale,
+        patch("custom_components.tuya_lock_ble.device.LOGIN_RETRY_DELAY", 0),
         patch(
             "custom_components.tuya_lock_ble.device.bluetooth.async_ble_device_from_address",
             return_value=LOCK_INFO.device,
@@ -228,6 +242,7 @@ def fake_lock() -> Generator[FakeLock]:
         patch("custom_components.tuya_lock_ble.device.PASSAGE_SETTLE_TIMEOUT", 0.05),
         patch("custom_components.tuya_lock_ble.device.PASSAGE_SETTLE_DELAY", 0),
     ):
+        lock.close_stale = close_stale
         yield lock
 
 
