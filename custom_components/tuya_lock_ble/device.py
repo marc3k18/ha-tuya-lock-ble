@@ -23,6 +23,7 @@ from homeassistant.util import dt as dt_util
 from . import lock_protocol as lp, protocol as p
 from .const import (
     ALARM_CLEAR_DELAY,
+    BATTERY_REPLACED,
     DOMAIN,
     IDLE_DISCONNECT,
     LAST_UNLOCK_HOME_ASSISTANT,
@@ -474,15 +475,10 @@ class TuyaLockDevice:
             value = dp.value
             if dp.dp_id == lp.DP_BATTERY and isinstance(value, int) and 0 <= value <= 100:
                 self.battery = value
+                if value >= BATTERY_REPLACED:
+                    self._battery_replaced()
             elif dp.dp_id == lp.DP_ALARM and isinstance(value, int):
-                if self.alarm == lp.ALARM_LOW_BATTERY:  # also when restored after a restart
-                    self._low_battery = True
-                self.alarm = lp.ALARMS[value] if value < len(lp.ALARMS) else str(value)
-                self._cancel_timer("_cancel_alarm")
-                if self.alarm == lp.ALARM_LOW_BATTERY:
-                    self._low_battery = True
-                else:
-                    self._cancel_alarm = async_call_later(self.hass, ALARM_CLEAR_DELAY, self._alarm_over)
+                self._alarm_report(value)
             elif dp.dp_id == lp.DP_BEEP_VOLUME and isinstance(value, int) and value < len(lp.BEEP_VOLUMES):
                 self.beep_volume = lp.BEEP_VOLUMES[value]
             elif dp.dp_id == lp.DP_AUTO_LOCK:
@@ -584,6 +580,26 @@ class TuyaLockDevice:
         self._unlocked_until = now + timedelta(seconds=self.relock_delay)
         self._cancel_timer("_cancel_relock")
         self._cancel_relock = async_call_later(self.hass, self.relock_delay + 0.1, self._relocked)
+
+    @callback
+    def _alarm_report(self, value: int) -> None:
+        """Low battery lasts; a wrong finger or code shows for a moment, then the alarm before it."""
+        if self.alarm == lp.ALARM_LOW_BATTERY:  # also when restored after a restart
+            self._low_battery = True
+        self.alarm = lp.ALARMS[value] if value < len(lp.ALARMS) else str(value)
+        self._cancel_timer("_cancel_alarm")
+        if self.alarm == lp.ALARM_LOW_BATTERY:
+            self._low_battery = True
+        else:
+            self._cancel_alarm = async_call_later(self.hass, ALARM_CLEAR_DELAY, self._alarm_over)
+
+    @callback
+    def _battery_replaced(self) -> None:
+        """The battery is high again: the low battery alarm is over."""
+        self._low_battery = False
+        if self.alarm == lp.ALARM_LOW_BATTERY:
+            _LOGGER.debug("%s: battery at %s %%, low battery cleared", self.address, self.battery)
+            self.alarm = None
 
     @callback
     def _alarm_over(self, _now: datetime) -> None:

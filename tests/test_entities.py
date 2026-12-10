@@ -488,6 +488,7 @@ async def test_event_sensors_restored_after_restart(
             State(LAST_UNLOCK, "fingerprint", {"user": 100, "time": "2026-12-07T09:05:55+00:00"}),
         ],
     )
+    fake_lock.status[0] = _value(lp.DP_BATTERY, 30)  # low batteries
     mock_config_entry.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
@@ -511,6 +512,14 @@ async def test_event_sensors_restored_after_restart(
     assert hass.states.get(ALARM).state == "wrong_finger"
     await _idle(hass)
     assert hass.states.get(ALARM).state == "low_battery"
+    # New batteries: low battery is over, and a wrong finger afterwards goes back to none.
+    fake_lock.report([_value(lp.DP_BATTERY, 100)])
+    await hass.async_block_till_done()
+    assert hass.states.get(ALARM).state == "none"
+    fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x00")])
+    await hass.async_block_till_done()
+    await _idle(hass)
+    assert hass.states.get(ALARM).state == "none"
 
 
 async def test_wrong_finger_without_low_battery(

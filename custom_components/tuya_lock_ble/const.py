@@ -50,5 +50,7 @@ PENDING_MAX_AGE: Final = 3600
 # A wrong finger or code is a moment, not a state: the alarm goes back to none after this delay.
 ALARM_CLEAR_DELAY: Final = 60
 ALARM_NONE: Final = "none"
+# The lock raises low battery around 30 %: a battery at this level or more was replaced.
+BATTERY_REPLACED: Final = 50
 
 LAST_UNLOCK_HOME_ASSISTANT: Final = "home_assistant"
