@@ -34,6 +34,8 @@ REMOTE_ECHO_WINDOW: Final = 10.0
 # Right after the login the lock answers the status request with the last value of every data
 # point, last unlock included: an untimed unlock record in this window is not a new unlock.
 STATUS_WINDOW: Final = 5.0
+# An unlock record newer than this is live and shows the lock unlocked; an older one was stored.
+LIVE_RECORD_WINDOW: Final = 30.0
 
 # Connection: one more login after a lock that connects but does not answer.
 LOGIN_RETRY_DELAY: Final = 1.0
