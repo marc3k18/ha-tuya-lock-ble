@@ -18,3 +18,12 @@ known-third-party = ["homeassistant"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["PLR0917"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["tuya_sharing", "tuya_sharing.*"]
+ignore_missing_imports = true
