@@ -11,3 +11,4 @@ dbus-fast
 habluetooth
 serialx
 tuya-device-sharing-sdk
+mypy

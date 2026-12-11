@@ -180,7 +180,7 @@ def session_key(local_key: str, srand: bytes) -> bytes:
 
 def keys_for(local_key: str, srand: bytes | None = None) -> dict[int, bytes]:
     """All the keys usable with a local key, by security flag."""
-    keys = {Security.LOGIN: hashlib.md5(login_key(local_key)).digest()}
+    keys: dict[int, bytes] = {Security.LOGIN: hashlib.md5(login_key(local_key)).digest()}
     if srand is not None:
         keys[Security.SESSION] = session_key(local_key, srand)
     return keys

@@ -37,4 +37,5 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
       - run: ruff format --check .
+      - run: mypy custom_components/tuya_lock_ble
       - run: pytest --cov=custom_components/tuya_lock_ble --cov-report=term-missing --cov-fail-under=95

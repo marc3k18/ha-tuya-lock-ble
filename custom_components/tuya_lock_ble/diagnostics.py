@@ -59,6 +59,7 @@ def _reachability(hass: HomeAssistant, address: str) -> str | None:
     if explain is None or intent is None:
         return None
     try:
-        return explain(hass, address, intent.CONNECTION)
+        reason: str | None = explain(hass, address, intent.CONNECTION)
     except Exception as err:
         return f"unavailable: {err}"
+    return reason

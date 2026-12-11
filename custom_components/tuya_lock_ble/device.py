@@ -69,7 +69,8 @@ class TuyaLockRefused(TuyaLockError):
 def _adapter_lock(hass: HomeAssistant) -> asyncio.Lock:
     """One connection attempt at a time across locks, so they do not crowd the adapter."""
     domain_data: dict[str, Any] = hass.data.setdefault(DOMAIN, {})
-    return domain_data.setdefault("connect_lock", asyncio.Lock())
+    lock: asyncio.Lock = domain_data.setdefault("connect_lock", asyncio.Lock())
+    return lock
 
 
 @dataclass(frozen=True)
@@ -271,7 +272,7 @@ class TuyaLockDevice:
         if ble_device is None:
             raise TuyaLockError("lock not found, close the phone app and touch the keypad")
         # Background attempts stay short so they never hold the adapter for long.
-        attempts: dict[str, int] = {"max_attempts": RECOVERY_CONNECT_ATTEMPTS} if self._recovering else {}
+        attempts: dict[str, Any] = {"max_attempts": RECOVERY_CONNECT_ATTEMPTS} if self._recovering else {}
         async with _adapter_lock(self.hass):
             # The adapter sometimes keeps a dead link to the lock, which then refuses new connections.
             try:

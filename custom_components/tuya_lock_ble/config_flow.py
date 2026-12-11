@@ -166,7 +166,7 @@ class TuyaLockConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_cloud_keys(self) -> tuple[dict[str, str] | None, str]:
         from tuya_sharing import LoginControl, Manager, SharingTokenListener  # noqa: PLC0415
 
-        class _Tokens(SharingTokenListener):
+        class _Tokens(SharingTokenListener):  # type: ignore[misc]  # the SDK has no type hints
             def update_token(self, token_info: dict[str, Any]) -> None:
                 """Tokens are used once, nothing to store."""
 
