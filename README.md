@@ -32,7 +32,7 @@ work too. Reports are welcome in the issues, with the diagnostics file attached.
 | Always open (switch) | The door stays unlocked until you turn it off, or until someone unlocks at the door with a finger or a code (the lock cancels the mode itself on every verified unlock). |
 | Battery | Battery level reported by the lock. |
 | Last unlock | How the door was last unlocked: fingerprint, password, dynamic password, card, Bluetooth, temporary password, remote or Home Assistant, with the user number and time as attributes. |
-| Alarm | None, wrong fingerprint, wrong password or low battery. A wrong fingerprint or password goes back to none after a minute; low battery stays, also across restarts. |
+| Alarm | None, wrong fingerprint, wrong password or low battery. A wrong fingerprint or password goes back to none after a minute, or back to low battery if the battery was low. Low battery stays, also across restarts, until the lock reports a battery of 50 % or more (new batteries). |
 | Beep volume (select) | Keypad beep volume: mute, low, normal, high. |
 | Connected | On while Home Assistant holds a Bluetooth connection to the lock (diagnostic). |
 | Signal strength | RSSI of the lock (diagnostic, disabled by default). |

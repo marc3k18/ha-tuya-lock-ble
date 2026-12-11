@@ -23,9 +23,11 @@ from homeassistant.util import dt as dt_util
 from . import lock_protocol as lp, protocol as p
 from .const import (
     ALARM_CLEAR_DELAY,
+    BATTERY_REPLACED,
     DOMAIN,
     IDLE_DISCONNECT,
     LAST_UNLOCK_HOME_ASSISTANT,
+    LIVE_RECORD_WINDOW,
     LOGIN_RETRY_DELAY,
     PASSAGE_GUARD,
     PASSAGE_MAX_RETRIES,
@@ -82,7 +84,7 @@ class PendingCommand:
 class TuyaLockDevice:
     """One lock. Keeps the state reported by the lock and sends commands."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0915 (one field per piece of lock state)
         self,
         hass: HomeAssistant,
         address: str,
@@ -135,6 +137,7 @@ class TuyaLockDevice:
         self._cancel_idle: CALLBACK_TYPE | None = None
         self._cancel_relock: CALLBACK_TYPE | None = None
         self._cancel_alarm: CALLBACK_TYPE | None = None
+        self._low_battery = False
         self._connect_task: asyncio.Task[None] | None = None
         self._closing = False
 
@@ -247,6 +250,8 @@ class TuyaLockDevice:
     async def async_connect(self) -> None:
         """Connect, log in and ask for the status."""
         async with self._connect_lock:
+            if self._closed:
+                raise TuyaLockError("the integration is stopping")
             if self.connected:
                 return
             self._closing = False
@@ -470,11 +475,10 @@ class TuyaLockDevice:
             value = dp.value
             if dp.dp_id == lp.DP_BATTERY and isinstance(value, int) and 0 <= value <= 100:
                 self.battery = value
+                if value >= BATTERY_REPLACED:
+                    self._battery_replaced()
             elif dp.dp_id == lp.DP_ALARM and isinstance(value, int):
-                self.alarm = lp.ALARMS[value] if value < len(lp.ALARMS) else str(value)
-                self._cancel_timer("_cancel_alarm")
-                if self.alarm != lp.ALARM_LOW_BATTERY:
-                    self._cancel_alarm = async_call_later(self.hass, ALARM_CLEAR_DELAY, self._alarm_over)
+                self._alarm_report(value)
             elif dp.dp_id == lp.DP_BEEP_VOLUME and isinstance(value, int) and value < len(lp.BEEP_VOLUMES):
                 self.beep_volume = lp.BEEP_VOLUMES[value]
             elif dp.dp_id == lp.DP_AUTO_LOCK:
@@ -570,15 +574,38 @@ class TuyaLockDevice:
         self.last_unlock_user = user
         # A timed record keeps the lock's own time; a record from the future is taken as now.
         self.last_unlock_time = min(when, now) if when is not None else now
-        self._unlocked_until = self.last_unlock_time + timedelta(seconds=self.relock_delay)
+        if now - self.last_unlock_time > timedelta(seconds=LIVE_RECORD_WINDOW):
+            return  # an old record (read after a reconnection): the lock relocked long ago
+        # Counted from now: the lock's own time is in whole seconds and may lag a little.
+        self._unlocked_until = now + timedelta(seconds=self.relock_delay)
         self._cancel_timer("_cancel_relock")
         self._cancel_relock = async_call_later(self.hass, self.relock_delay + 0.1, self._relocked)
 
     @callback
+    def _alarm_report(self, value: int) -> None:
+        """Low battery lasts; a wrong finger or code shows for a moment, then the alarm before it."""
+        if self.alarm == lp.ALARM_LOW_BATTERY:  # also when restored after a restart
+            self._low_battery = True
+        self.alarm = lp.ALARMS[value] if value < len(lp.ALARMS) else str(value)
+        self._cancel_timer("_cancel_alarm")
+        if self.alarm == lp.ALARM_LOW_BATTERY:
+            self._low_battery = True
+        else:
+            self._cancel_alarm = async_call_later(self.hass, ALARM_CLEAR_DELAY, self._alarm_over)
+
+    @callback
+    def _battery_replaced(self) -> None:
+        """The battery is high again: the low battery alarm is over."""
+        self._low_battery = False
+        if self.alarm == lp.ALARM_LOW_BATTERY:
+            _LOGGER.debug("%s: battery at %s %%, low battery cleared", self.address, self.battery)
+            self.alarm = None
+
+    @callback
     def _alarm_over(self, _now: datetime) -> None:
-        """A wrong finger or code is over: back to no alarm (low battery stays until replaced)."""
+        """A wrong finger or code is over: back to no alarm, or to low battery if it was shown."""
         self._cancel_alarm = None
-        self.alarm = None
+        self.alarm = lp.ALARM_LOW_BATTERY if self._low_battery else None
         self._notify()
 
     @callback
@@ -686,11 +713,6 @@ class TuyaLockDevice:
     # ------------------------------------------------------------ recovery
 
     @property
-    def advertising(self) -> bool:
-        """True while Home Assistant hears the lock."""
-        return self.seen
-
-    @property
     def recovery_scheduled(self) -> bool:
         """True while a background attempt is waiting to run."""
         return self._cancel_recovery is not None
@@ -766,20 +788,27 @@ class TuyaLockDevice:
         self._recovery_step = 0
         self.pending = None
 
-    def _take_pending(self) -> PendingCommand | None:
-        pending, self.pending = self.pending, None
+    def _current_pending(self) -> PendingCommand | None:
+        """The command waiting to be sent again. It stays there until it goes out or is replaced."""
+        pending = self.pending
         if pending is not None and dt_util.utcnow() - pending.when > timedelta(seconds=PENDING_MAX_AGE):
             _LOGGER.debug("%s: %s is too old to be sent again, dropped", self.address, pending.label)
+            self.pending = None
             return None
         return pending
+
+    def _done_with(self, pending: PendingCommand | None) -> None:
+        """Clear the command that went out, unless a newer user command already replaced it."""
+        if pending is not None and self.pending is pending:
+            self.pending = None
 
     async def _async_recover(self, _now: datetime | None = None) -> None:
         """One short attempt: send the waiting command again, or just connect and read the status."""
         self._cancel_recovery = None
-        if self._closed or not self.advertising:
+        if self._closed or not self.available:
             # Out of range or asleep: its next advertisement starts a new attempt.
             return
-        pending = self._take_pending()
+        pending = self._current_pending()
         if self.connection_ok is not False and pending is None:
             return
         self._recovering = True
@@ -792,14 +821,18 @@ class TuyaLockDevice:
         except TuyaLockError as err:
             _LOGGER.debug("%s: background attempt failed: %s", self.address, err)
             if self._failed(err):
-                if pending is not None and self.pending is None:
-                    self.pending = pending
                 self._recovery_step += 1
                 self._schedule_recovery()
-            elif isinstance(err, TuyaLockRefused):
-                self._mark_answering()
+            else:
+                self._done_with(pending)
+                if isinstance(err, TuyaLockRefused):
+                    self._mark_answering()
         else:
+            self._done_with(pending)
             self._mark_answering()
         finally:
             self._recovering = False
+            if self.pending is not None and not self.recovery_scheduled:
+                # A user command failed while this attempt ran: it was not scheduled then.
+                self._schedule_recovery(0 if self.connection_ok else None)
             self._notify()

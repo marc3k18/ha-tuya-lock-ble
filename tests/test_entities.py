@@ -488,6 +488,7 @@ async def test_event_sensors_restored_after_restart(
             State(LAST_UNLOCK, "fingerprint", {"user": 100, "time": "2026-12-07T09:05:55+00:00"}),
         ],
     )
+    fake_lock.status[0] = _value(lp.DP_BATTERY, 30)  # low batteries
     mock_config_entry.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
@@ -501,14 +502,52 @@ async def test_event_sensors_restored_after_restart(
     fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x00")])
     await hass.async_block_till_done()
     assert hass.states.get(ALARM).state == "wrong_finger"
-    # A wrong finger is a moment: back to none a minute later.
-    await _idle(hass)
-    assert hass.states.get(ALARM).state == "none"
-    # Low battery stays.
-    fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x02")])
-    await hass.async_block_till_done()
+    # A wrong finger is a moment: the low battery it hid comes back a minute later.
     await _idle(hass)
     assert hass.states.get(ALARM).state == "low_battery"
+    # Two wrong codes in a row: still low battery once they are over.
+    fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x01")])
+    fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x00")])
+    await hass.async_block_till_done()
+    assert hass.states.get(ALARM).state == "wrong_finger"
+    await _idle(hass)
+    assert hass.states.get(ALARM).state == "low_battery"
+    # New batteries: low battery is over, and a wrong finger afterwards goes back to none.
+    fake_lock.report([_value(lp.DP_BATTERY, 100)])
+    await hass.async_block_till_done()
+    assert hass.states.get(ALARM).state == "none"
+    fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x00")])
+    await hass.async_block_till_done()
+    await _idle(hass)
+    assert hass.states.get(ALARM).state == "none"
+
+
+async def test_wrong_finger_without_low_battery(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock
+) -> None:
+    fake_lock.report([p.DataPoint(lp.DP_ALARM, p.DpType.ENUM, b"\x00")])
+    await hass.async_block_till_done()
+    assert hass.states.get(ALARM).state == "wrong_finger"
+    await _idle(hass)
+    assert hass.states.get(ALARM).state == "none"
+
+
+async def test_late_live_record_still_unlocks(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock, freezer: FrozenDateTimeFactory
+) -> None:
+    """A live record that arrives a few seconds late (lock time in whole seconds) still shows unlocked."""
+    freezer.tick(10)
+    when = dt_util.utcnow() - timedelta(seconds=4)
+    record = b"\x00" + str(int(when.timestamp() * 1000)).encode() + bytes([12, 2, 4, 0, 0, 0, 7])
+    fake_lock.send(p.Code.RECEIVE_TIME_DP, record)
+    await hass.async_block_till_done()
+    assert hass.states.get(LOCK).state == LockState.UNLOCKED
+    assert hass.states.get(LAST_UNLOCK).attributes["user"] == 7
+    freezer.tick(5)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get(LOCK).state == LockState.LOCKED
+    await _idle(hass)
 
 
 async def test_unknown_values_not_restored(

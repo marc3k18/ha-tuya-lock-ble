@@ -28,7 +28,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.tuya_lock_ble import diagnostics, lock_protocol as lp
-from custom_components.tuya_lock_ble.device import TuyaLockDevice
+from custom_components.tuya_lock_ble.device import PendingCommand, TuyaLockDevice, TuyaLockError
 from custom_components.tuya_lock_ble.diagnostics import async_get_config_entry_diagnostics
 
 from .conftest import LOCK_INFO, FakeLock
@@ -387,3 +387,90 @@ async def test_reachability_in_diagnostics(
         diag = await async_get_config_entry_diagnostics(hass, setup_entry)
     assert diag["reachability"] is None
     await _idle(hass, frozen)
+
+
+async def test_no_connection_after_unload(
+    frozen: FrozenDateTimeFactory, hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock
+) -> None:
+    """An attempt still running when the entry unloads does not open a new connection."""
+    device: TuyaLockDevice = setup_entry.runtime_data
+    await _idle(hass, frozen)
+    assert await hass.config_entries.async_unload(setup_entry.entry_id)
+    fake_lock.connect_kwargs.clear()
+    with pytest.raises(TuyaLockError, match="stopping"):
+        await device.async_connect()
+    assert fake_lock.connect_kwargs == []
+
+
+async def test_replay_failing_after_a_newer_command_is_dropped(
+    frozen: FrozenDateTimeFactory, hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock
+) -> None:
+    """A waiting lock command that fails again is not kept once the user sent something newer."""
+    device: TuyaLockDevice = setup_entry.runtime_data
+    await _idle(hass, frozen)
+    fake_lock.connect_error = BleakError("busy")
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(LOCK_DOMAIN, SERVICE_LOCK, {ATTR_ENTITY_ID: LOCK}, blocking=True)
+    pending = device.pending
+    assert pending is not None
+
+    async def replay_while_user_unlocks() -> None:
+        device.pending = None  # the user taps unlock while the replay runs
+        await pending.run()
+
+    device.pending = type(pending)(pending.label, replay_while_user_unlocks, pending.when)
+    await _later(hass, frozen, 15)
+    assert device.pending is None
+
+
+async def test_command_failing_during_recovery_is_scheduled(
+    frozen: FrozenDateTimeFactory, hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock
+) -> None:
+    """A user command that fails while a background attempt runs is sent once that attempt succeeds."""
+    device: TuyaLockDevice = setup_entry.runtime_data
+    await _idle(hass, frozen)
+    fake_lock.connect_error = BleakError("busy")
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(LOCK_DOMAIN, SERVICE_UNLOCK, {ATTR_ENTITY_ID: LOCK}, blocking=True)
+    assert device.connection_ok is False
+    assert device.recovery_scheduled
+
+    connect = device.async_connect
+
+    async def connect_while_a_lock_fails() -> None:
+        # The user's lock command fails while this background attempt runs.
+        device.pending = PendingCommand("lock", lambda: device._async_remote(False), dt_util.utcnow())
+        fake_lock.connect_error = None
+        await connect()
+
+    with patch.object(device, "async_connect", side_effect=connect_while_a_lock_fails):
+        await _later(hass, frozen, 15)
+    assert device.connection_ok is True
+    assert device.recovery_scheduled
+    await _later(hass, frozen, 0)
+    assert _remote_actions(fake_lock) == [lp.ACTION_LOCK]
+    assert device.pending is None
+
+
+async def test_recovery_runs_while_connected(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, fake_lock: FakeLock
+) -> None:
+    """A connected lock stops advertising: a waiting command is still sent."""
+    device: TuyaLockDevice = setup_entry.runtime_data
+    device.keep_connected = True
+    device._schedule_idle()
+    assert device.connected
+    device.async_handle_unavailable()
+    fake_lock.answer_writes = False
+    with pytest.raises(HomeAssistantError, match="sent again"):
+        await hass.services.async_call(
+            SELECT_DOMAIN, SERVICE_SELECT_OPTION, {ATTR_ENTITY_ID: VOLUME, ATTR_OPTION: "low"}, blocking=True
+        )
+    assert device.connected
+    fake_lock.answer_writes = True
+    fake_lock.written.clear()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=16))
+    await hass.async_block_till_done()
+    assert [dp.dp_id for dp in fake_lock.written] == [lp.DP_BEEP_VOLUME]
+    assert device.pending is None
+    await device.async_disconnect()

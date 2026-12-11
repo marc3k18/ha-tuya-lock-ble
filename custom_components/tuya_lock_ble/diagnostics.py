@@ -36,7 +36,7 @@ async def async_get_config_entry_diagnostics(
             "is_locked": device.is_locked,
         },
         "connection": {
-            "advertising": device.advertising,
+            "advertising": device.seen,
             "connection_ok": device.connection_ok,
             "last_error": device.last_error,
             "last_error_time": device.last_error_time.isoformat() if device.last_error_time else None,
