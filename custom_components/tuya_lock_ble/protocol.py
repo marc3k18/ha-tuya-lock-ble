@@ -87,6 +87,10 @@ class ProtocolError(Exception):
     """A frame could not be decoded."""
 
 
+class UnencryptedError(ProtocolError):
+    """A frame was not encrypted, so its sender is unknown."""
+
+
 @dataclass(frozen=True, slots=True)
 class Frame:
     """A decrypted message."""
@@ -238,16 +242,16 @@ def decode_frame(packet: bytes, keys: dict[int, bytes]) -> Frame:
         raise ProtocolError("empty packet")
     security = packet[0]
     if security == Security.NONE:
-        body = packet[1:]
-    else:
-        key = keys.get(security)
-        if key is None:
-            raise ProtocolError(f"no key for security flag {security}")
-        iv, cipher = packet[1:17], packet[17:]
-        if len(iv) != 16 or not cipher or len(cipher) % 16:
-            raise ProtocolError("bad ciphertext length")
-        decryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
-        body = decryptor.update(cipher) + decryptor.finalize()
+        # Anyone in range can send these: only a peer that knows the key is trusted.
+        raise UnencryptedError("message not encrypted")
+    key = keys.get(security)
+    if key is None:
+        raise ProtocolError(f"no key for security flag {security}")
+    iv, cipher = packet[1:17], packet[17:]
+    if len(iv) != 16 or not cipher or len(cipher) % 16:
+        raise ProtocolError("bad ciphertext length")
+    decryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+    body = decryptor.update(cipher) + decryptor.finalize()
     if len(body) < 14:
         raise ProtocolError("frame too short")
     sn, ack_sn, code, length = struct.unpack(">IIHH", body[:12])

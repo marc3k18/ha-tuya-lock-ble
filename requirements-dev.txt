@@ -1,4 +1,7 @@
-pytest-homeassistant-custom-component
+# Same Home Assistant release on both lines: its constraints pin the Bluetooth libraries.
+# A newer habluetooth than that release expects breaks every test.
+-c https://raw.githubusercontent.com/home-assistant/core/2026.10.4/homeassistant/package_constraints.txt
+pytest-homeassistant-custom-component==0.13.375
 pytest-cov
 ruff
 aiousbwatcher

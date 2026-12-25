@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
@@ -41,6 +42,7 @@ from .const import (
     REMOTE_TIMEOUT,
     RESPONSE_TIMEOUT,
     STATUS_WINDOW,
+    UNANSWERED_KEY_LIMIT,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -129,15 +131,23 @@ class TuyaLockDevice:
         self._auto_lock_reported = asyncio.Event()
         self._passage_guard_until: datetime | None = None
         self._passage_retries = 0
+        # Changes on every request to lock, open or end the always open mode: older work stops.
+        self._passage_request = 0
+        self._passage_starting = False
         self._last_record: datetime | None = None
         self._remote_unlocked_at: datetime | None = None
         self._status_until: datetime | None = None
         self._connect_lock = asyncio.Lock()
         self._command_lock = asyncio.Lock()
+        self._write_lock = asyncio.Lock()
+        self._command_running = False
+        self._unencrypted_logged = False
         self._listeners: list[Callable[[], None]] = []
         self._cancel_idle: CALLBACK_TYPE | None = None
         self._cancel_relock: CALLBACK_TYPE | None = None
         self._cancel_alarm: CALLBACK_TYPE | None = None
+        self._cancel_status: CALLBACK_TYPE | None = None
+        self._status_read = False
         self._low_battery = False
         self._connect_task: asyncio.Task[None] | None = None
         self._closing = False
@@ -151,6 +161,10 @@ class TuyaLockDevice:
         self._cancel_recovery: CALLBACK_TYPE | None = None
         self._recovering = False
         self._closed = False
+        # Called with False when the lock refuses the keys (so the user can give the new
+        # ones), and with True when it answers again.
+        self.on_keys_checked: Callable[[bool], None] | None = None
+        self._unanswered_keys = 0
 
     # ------------------------------------------------------------ state
 
@@ -173,11 +187,16 @@ class TuyaLockDevice:
         return None if self.auto_lock is None else not self.auto_lock
 
     @property
-    def is_locked(self) -> bool:
-        """Unlocked in always open mode, and for ``relock_delay`` seconds after an unlock."""
+    def is_locked(self) -> bool | None:
+        """Unlocked in always open mode, and for ``relock_delay`` seconds after an unlock.
+
+        None until the lock said whether the always open mode is on: the door may be open.
+        """
         if self.passage_mode:
             return False
-        return self._unlocked_until is None or dt_util.utcnow() >= self._unlocked_until
+        if self._unlocked_until is not None and dt_util.utcnow() < self._unlocked_until:
+            return False
+        return True if self._status_read else None
 
     @callback
     def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
@@ -241,7 +260,7 @@ class TuyaLockDevice:
     @callback
     def async_refresh(self) -> None:
         """Periodic refresh: connect long enough to read the status."""
-        if self.connection_ok is False:
+        if self.connection_ok is False and (self.recovery_scheduled or self._recovering):
             return  # the recovery schedule is already trying
         if not self.connected and not self._connecting:
             self._start_connect()
@@ -307,6 +326,7 @@ class TuyaLockDevice:
             raise TuyaLockError("not a Tuya Bluetooth device")
         self._client = client
         self._write_char = pair[0]
+        self._write_lock = asyncio.Lock()
         self._sn = 1
         self._reassembler.reset()
         self._keys = p.keys_for(self._local_key)
@@ -338,6 +358,16 @@ class TuyaLockDevice:
             await self._request(p.Code.DEVICE_STATUS, b"", p.Security.SESSION)
         except (BleakError, TimeoutError) as err:
             _LOGGER.debug("%s: status request failed: %s", self.address, err)
+        else:
+            if not self._status_read and self._cancel_status is None:
+                self._cancel_status = async_call_later(self.hass, STATUS_WINDOW, self._status_complete)
+
+    @callback
+    def _status_complete(self, _now: datetime) -> None:
+        """The status was read without the always open mode: this lock does not report it."""
+        self._cancel_status = None
+        self._status_read = True
+        self._notify()
 
     async def async_verify(self) -> None:
         """Log in once and disconnect (config flow check)."""
@@ -350,6 +380,7 @@ class TuyaLockDevice:
         """Close the connection."""
         self._closing = True
         self._cancel_timer("_cancel_idle")
+        self._cancel_timer("_cancel_status")
         if self._client is not None:
             await self._async_drop(self._client)
 
@@ -373,6 +404,7 @@ class TuyaLockDevice:
     @callback
     def _on_disconnect(self, _client: BleakClientWithServiceCache) -> None:
         self._client = None
+        self._cancel_timer("_cancel_status")
         for future in self._pending.values():
             if not future.done():
                 future.set_exception(TuyaLockError("disconnected"))
@@ -384,7 +416,7 @@ class TuyaLockDevice:
     @callback
     def _schedule_idle(self) -> None:
         self._cancel_timer("_cancel_idle")
-        if not self.keep_connected:
+        if not self.keep_connected and not self._command_running and self.connected:
             self._cancel_idle = async_call_later(self.hass, IDLE_DISCONNECT, self._idle_timeout)
 
     @callback
@@ -404,11 +436,14 @@ class TuyaLockDevice:
         client = self._client
         if client is None or self._write_char is None:
             raise TuyaLockError("not connected")
+        write_char = self._write_char
         sn = self._sn
         self._sn += 1
         packet = p.encode_frame(sn, ack_sn, code, data, security, key=self._keys.get(security))
-        for fragment in p.fragment(packet, self._version):
-            await client.write_gatt_char(self._write_char, fragment, response=False)
+        # One whole message at a time: the lock cannot sort out mixed fragments.
+        async with self._write_lock:
+            for fragment in p.fragment(packet, self._version):
+                await client.write_gatt_char(write_char, fragment, response=False)
         return sn
 
     async def _request(self, code: int, data: bytes, security: int) -> p.Frame:
@@ -428,6 +463,11 @@ class TuyaLockDevice:
             if packet is None:
                 return
             frame = p.decode_frame(packet, self._keys)
+        except p.UnencryptedError:
+            if not self._unencrypted_logged:
+                self._unencrypted_logged = True
+                _LOGGER.warning("%s: message ignored, it was not encrypted", self.address)
+            return
         except p.ProtocolError as err:
             _LOGGER.debug("%s: bad frame: %s", self.address, err)
             return
@@ -484,6 +524,8 @@ class TuyaLockDevice:
                 self.beep_volume = lp.BEEP_VOLUMES[value]
             elif dp.dp_id == lp.DP_AUTO_LOCK:
                 self.auto_lock = bool(value)
+                self._status_read = True
+                self._cancel_timer("_cancel_status")
                 self._auto_lock_reported.set()
                 if self.auto_lock:
                     self._check_passage_guard()
@@ -548,23 +590,33 @@ class TuyaLockDevice:
         guard = self._passage_guard_until
         if guard is None or dt_util.utcnow() > guard or self._passage_retries >= PASSAGE_MAX_RETRIES:
             return
-        started = guard - timedelta(seconds=PASSAGE_GUARD)
-        if self._last_record is not None and self._last_record > started + timedelta(seconds=1):
+        if self._opened_at_the_door(guard):
             self._passage_guard_until = None
             return
         self._passage_retries += 1
+        request = self._passage_request
         _LOGGER.debug("%s: always open cancelled by the lock, turning it on again", self.address)
 
         async def _again() -> None:
             await asyncio.sleep(PASSAGE_SETTLE_DELAY)
             try:
-                await self._async_command([lp.bool_point(lp.DP_AUTO_LOCK, False)])
-                self.auto_lock = False
+                async with self._async_command_session():
+                    # A lock request or a person at the door came in meanwhile: leave the door locked.
+                    if request != self._passage_request or self._opened_at_the_door(guard):
+                        _LOGGER.debug("%s: always open no longer wanted", self.address)
+                        return
+                    await self._async_write([lp.bool_point(lp.DP_AUTO_LOCK, False)])
+                    self.auto_lock = False
                 self._notify()
             except TuyaLockError as err:
                 _LOGGER.debug("%s: could not restore always open: %s", self.address, err)
 
         self.hass.async_create_background_task(_again(), "tuya_lock_ble passage guard")
+
+    def _opened_at_the_door(self, guard: datetime) -> bool:
+        """True when a person unlocked at the door since the always open mode was turned on."""
+        started = guard - timedelta(seconds=PASSAGE_GUARD)
+        return self._last_record is not None and self._last_record > started + timedelta(seconds=1)
 
     @callback
     def _unlocked(self, method: str, user: int | None, when: datetime | None = None) -> None:
@@ -627,11 +679,31 @@ class TuyaLockDevice:
         if reply.data and reply.data[0] != 0:
             raise TuyaLockRefused(f"the lock refused the command ({reply.data[0]})")
 
-    async def _async_command(self, points: list[p.DataPoint]) -> None:
+    @asynccontextmanager
+    async def _async_command_session(self) -> AsyncIterator[None]:
+        """One command at a time, connected. The idle disconnect waits until it is over."""
         async with self._command_lock:
-            await self.async_connect()
+            self._command_running = True
+            self._cancel_timer("_cancel_idle")
+            try:
+                await self.async_connect()
+                yield
+            finally:
+                self._command_running = False
+                self._schedule_idle()
+
+    async def _async_command(self, points: list[p.DataPoint]) -> None:
+        async with self._async_command_session():
             await self._async_write(points)
-            self._schedule_idle()
+
+    async def async_lock(self) -> None:
+        """End the always open mode if it is on or starting, else lock with a one time code."""
+        guard = self._passage_guard_until
+        guarded = guard is not None and dt_util.utcnow() <= guard
+        if self.passage_mode or self._passage_starting or guarded:
+            await self.async_set_passage_mode(False)
+        else:
+            await self.async_remote(unlock=False)
 
     async def async_remote(self, unlock: bool = True) -> None:
         """Unlock (or lock) with a one time code. A failed lock is sent again later, never an unlock."""
@@ -641,9 +713,13 @@ class TuyaLockDevice:
 
     async def async_set_passage_mode(self, enabled: bool) -> None:
         """Keep the door open (or end it). Only ending it is sent again later."""
+        self._passage_request += 1
+        self._passage_guard_until = None
+        self._passage_starting = False
+        request = self._passage_request
         await self._async_user_command(
             "always_open_on" if enabled else "always_open_off",
-            lambda: self._async_set_passage_mode(enabled),
+            lambda: self._async_start_passage_mode(request) if enabled else self._async_end_passage_mode(),
             replay=not enabled,
         )
 
@@ -654,8 +730,7 @@ class TuyaLockDevice:
         )
 
     async def _async_remote(self, unlock: bool) -> None:
-        async with self._command_lock:
-            await self.async_connect()
+        async with self._async_command_session():
             code = lp.new_code()
             await self._async_write([lp.set_key_point(code)])
             self._remote_reply = self.hass.loop.create_future()
@@ -678,15 +753,15 @@ class TuyaLockDevice:
             else:
                 self._unlocked_until = None
             self._notify()
-            self._schedule_idle()
 
-    async def _async_set_passage_mode(self, enabled: bool) -> None:
-        """Keep the door open (or end it).
+    async def _async_start_passage_mode(self, request: int) -> None:
+        """Keep the door open, unless a newer request to lock arrives meanwhile.
 
-        The lock cancels the mode on every verified unlock, so to turn it on we unlock
-        first and only then turn automatic locking off.
+        The lock cancels the mode on every verified unlock, so we unlock first and only
+        then turn automatic locking off.
         """
-        if enabled:
+        self._passage_starting = True
+        try:
             self._auto_lock_reported.clear()
             await self._async_remote(unlock=True)
             # The lock cancels the mode a moment after the unlock and reports it.
@@ -696,14 +771,27 @@ class TuyaLockDevice:
             except TimeoutError:
                 _LOGGER.debug("%s: no automatic lock report after the unlock", self.address)
             await asyncio.sleep(PASSAGE_SETTLE_DELAY)
-        self._passage_guard_until = None
-        await self._async_command([lp.bool_point(lp.DP_AUTO_LOCK, not enabled)])
-        self.auto_lock = not enabled
-        if enabled:
-            self._passage_retries = 0
-            self._passage_guard_until = dt_util.utcnow() + timedelta(seconds=PASSAGE_GUARD)
-        else:
-            self._unlocked_until = None
+            async with self._async_command_session():
+                if request != self._passage_request:
+                    _LOGGER.debug("%s: always open replaced by a newer request", self.address)
+                    return
+                await self._async_write([lp.bool_point(lp.DP_AUTO_LOCK, False)])
+                self.auto_lock = False
+                self._status_read = True
+                if request == self._passage_request:
+                    self._passage_retries = 0
+                    self._passage_guard_until = dt_util.utcnow() + timedelta(seconds=PASSAGE_GUARD)
+        finally:
+            if request == self._passage_request:
+                self._passage_starting = False
+        self._notify()
+
+    async def _async_end_passage_mode(self) -> None:
+        """Turn automatic locking on again."""
+        await self._async_command([lp.bool_point(lp.DP_AUTO_LOCK, True)])
+        self.auto_lock = True
+        self._status_read = True
+        self._unlocked_until = None
         self._notify()
 
     async def _async_set_beep_volume(self, volume: str) -> None:
@@ -754,14 +842,26 @@ class TuyaLockDevice:
             # The lock rejected the credentials: trying again changes nothing.
             self.connection_ok = False
             self._stop_recovery()
+            self._keys_checked(False)
             return False
         self.connection_ok = False
+        if isinstance(err, TuyaLockLoginTimeout):
+            # A changed local key looks like this too, but so does a lock that is asleep.
+            self._unanswered_keys += 1
+            if self._unanswered_keys == UNANSWERED_KEY_LIMIT:
+                self._keys_checked(False)
         if not self._recovering and self._cancel_recovery is None:
             self._schedule_recovery()
         return True
 
+    def _keys_checked(self, accepted: bool) -> None:
+        if self.on_keys_checked is not None:
+            self.on_keys_checked(accepted)
+
     @callback
     def _mark_answering(self) -> None:
+        self._unanswered_keys = 0
+        self._keys_checked(True)
         if self.connection_ok is False:
             _LOGGER.info("%s: the lock answers again", self.address)
         self.connection_ok = True

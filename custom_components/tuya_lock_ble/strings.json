@@ -17,6 +17,14 @@
           "manual": "Type the device ID, UUID and local key"
         }
       },
+      "reauth_confirm": {
+        "title": "The lock refuses its keys",
+        "description": "The lock refuses Home Assistant's keys. They change when the lock is added again in the app. Read the new keys from your Smart Life or Tuya account, or type them.",
+        "menu_options": {
+          "cloud": "Read them from my Smart Life or Tuya account (QR code)",
+          "manual": "Type the device ID, UUID and local key"
+        }
+      },
       "cloud": {
         "title": "Smart Life or Tuya account",
         "description": "In the app, open Me, Settings, Account and Security and copy the User Code. It is case sensitive.",
@@ -52,7 +60,8 @@
     "abort": {
       "already_configured": "This lock is already configured.",
       "no_devices_found": "No Tuya Bluetooth device found. Close the phone app and touch the lock keypad.",
-      "not_supported": "This device is not a Tuya Bluetooth device."
+      "not_supported": "This device is not a Tuya Bluetooth device.",
+      "reauth_successful": "The new keys work."
     }
   },
   "options": {
