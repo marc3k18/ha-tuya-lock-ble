@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import timedelta
 from unittest.mock import patch
@@ -323,6 +324,7 @@ async def test_always_open(hass: HomeAssistant, setup_entry: MockConfigEntry, fa
     # The lock cancels the mode late after our own unlock: it is turned on again, twice at most.
     for _ in range(3):
         fake_lock.report([lp.bool_point(lp.DP_AUTO_LOCK, True)])
+        await asyncio.sleep(0.02)  # it is turned on again in a background task
         await hass.async_block_till_done()
     assert fake_lock.written_ids().count(lp.DP_AUTO_LOCK) == 3
     assert hass.states.get(SWITCH).state == STATE_OFF

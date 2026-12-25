@@ -28,7 +28,7 @@ work too. Reports are welcome in the issues, with the diagnostics file attached.
 
 | Entity | What it does |
 | --- | --- |
-| Lock | Unlock from Home Assistant with a one time code. The lock locks itself again after a few seconds, so the state is assumed: unlocked for the relock delay, then locked. Lock ends the always open mode. |
+| Lock | Unlock from Home Assistant with a one time code. The lock locks itself again after a few seconds, so the state is assumed: unlocked for the relock delay, then locked. Unknown until the first status read. Lock ends the always open mode. |
 | Always open (switch) | The door stays unlocked until you turn it off, or until someone unlocks at the door with a finger or a code (the lock cancels the mode itself on every verified unlock). |
 | Battery | Battery level reported by the lock. |
 | Last unlock | How the door was last unlocked: fingerprint, password, dynamic password, card, Bluetooth, temporary password, remote or Home Assistant, with the user number and time as attributes. |
@@ -81,7 +81,12 @@ configuration and restart.
 - **Always open:** to turn the mode on, Home Assistant first unlocks the door, waits for the lock to
   settle, then turns automatic locking off. You hear the lock unlock, relock and unlock again.
   Some locks cancel the mode a few seconds after a remote unlock: Home Assistant turns it on again
-  (twice at most within 30 seconds) unless someone unlocked at the door in the meantime.
+  (twice at most within 30 seconds) unless someone unlocked at the door, or you asked to lock or to
+  end the mode, in the meantime.
+- **When the lock refuses its keys** (they change when the lock is added again in the app), Home
+  Assistant asks for the new ones: read them again with a QR code or type them. The same request
+  appears after 5 logins in a row without an answer, and goes away if the lock answers again.
+- Messages that are not encrypted with the lock's keys are ignored.
 - Keep the Smart Life app closed when you are not using it, or Home Assistant cannot reach the
   lock. Codes and fingerprints are still added in the app.
 - **When the lock does not answer:**

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import struct
 
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 import pytest
 
 from custom_components.tuya_lock_ble import lock_protocol as lp, protocol as p
@@ -45,9 +46,17 @@ def test_frame_round_trip(security: int) -> None:
     assert frame == p.Frame(security, 7, 3, p.Code.PAIR, b"hello")
 
 
-def test_frame_unencrypted() -> None:
+def _encrypted(body: bytes, key: bytes) -> bytes:
+    """A packet with any body, even a broken one."""
+    encryptor = Cipher(algorithms.AES(key), modes.CBC(bytes(16))).encryptor()
+    body += bytes(-len(body) % 16)
+    return bytes([p.Security.SESSION]) + bytes(16) + encryptor.update(body) + encryptor.finalize()
+
+
+def test_frame_unencrypted_refused() -> None:
     packet = p.encode_frame(1, 0, p.Code.DEVICE_INFO, b"", p.Security.NONE, key=None)
-    assert p.decode_frame(packet, {}).code == p.Code.DEVICE_INFO
+    with pytest.raises(p.UnencryptedError):
+        p.decode_frame(packet, p.keys_for(LOCAL_KEY, SRAND))
 
 
 def test_frame_errors() -> None:
@@ -62,13 +71,14 @@ def test_frame_errors() -> None:
         p.decode_frame(b"\x05" + b"\x00" * 20, keys)
     with pytest.raises(p.ProtocolError):
         p.decode_frame(b"\x00" + b"\x00" * 5, keys)
-    good = bytearray(p.encode_frame(1, 0, 0, b"x", p.Security.NONE, key=None))
+    key = keys[p.Security.SESSION]
+    good = bytearray(p.encode_frame(1, 0, 0, b"x", p.Security.NONE, key=None)[1:])
     good[-1] ^= 0xFF
     with pytest.raises(p.ProtocolError, match="crc"):
-        p.decode_frame(bytes(good), keys)
-    long = p.Security.NONE.to_bytes(1, "big") + struct.pack(">IIHH", 1, 0, 0, 50) + b"\x00\x00"
+        p.decode_frame(_encrypted(bytes(good), key), keys)
+    long = struct.pack(">IIHH", 1, 0, 0, 50) + b"\x00\x00"
     with pytest.raises(p.ProtocolError, match="length"):
-        p.decode_frame(long, keys)
+        p.decode_frame(_encrypted(long, key), keys)
 
 
 @pytest.mark.parametrize("size", [1, 18, 19, 40, 100, 300])

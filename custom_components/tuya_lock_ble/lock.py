@@ -28,8 +28,8 @@ class TuyaLock(TuyaLockEntity, LockEntity):
     _attr_assumed_state = True
 
     @property
-    def is_locked(self) -> bool:
-        """Locked unless an unlock happened less than the relock delay ago."""
+    def is_locked(self) -> bool | None:
+        """Locked unless an unlock happened less than the relock delay ago. Unknown until read."""
         return self._device.is_locked
 
     @property
@@ -47,10 +47,7 @@ class TuyaLock(TuyaLockEntity, LockEntity):
 
     async def async_lock(self, **kwargs: Any) -> None:
         """End the always open mode, or lock with a one time code."""
-        if self._device.passage_mode:
-            await self._async_run(self._device.async_set_passage_mode(False))
-        else:
-            await self._async_run(self._device.async_remote(unlock=False))
+        await self._async_run(self._device.async_lock())
 
     async def _async_run(self, command: Coroutine[Any, Any, None]) -> None:
         try:

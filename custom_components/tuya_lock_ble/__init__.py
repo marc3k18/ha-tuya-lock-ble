@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 
 from homeassistant.components import bluetooth
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
 from homeassistant.const import CONF_ADDRESS, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
@@ -37,6 +37,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: TuyaLockConfigEntry) -> 
         relock_delay=entry.options.get(CONF_RELOCK_DELAY, DEFAULT_RELOCK_DELAY),
     )
     entry.runtime_data = device
+
+    @callback
+    def _async_keys_checked(accepted: bool) -> None:
+        if not accepted:
+            entry.async_start_reauth(hass)
+            return
+        # The keys work after all: stop asking for new ones.
+        for flow in list(entry.async_get_active_flows(hass, {SOURCE_REAUTH})):
+            hass.config_entries.flow.async_abort(flow["flow_id"])
+
+    device.on_keys_checked = _async_keys_checked
 
     @callback
     def _async_advertisement(

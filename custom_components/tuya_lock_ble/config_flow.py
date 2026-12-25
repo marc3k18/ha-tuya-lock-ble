@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 from typing import Any
 
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak, async_discovered_service_info
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    ConfigEntry,
+    ConfigEntryState,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_ADDRESS, CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
@@ -115,6 +123,35 @@ class TuyaLockConfigFlow(ConfigFlow, domain=DOMAIN):
         """Choose how to get the lock keys."""
         return self.async_show_menu(step_id="keys", menu_options=["cloud", "manual"])
 
+    # ------------------------------------------------------------ the lock refused its keys
+
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        """The keys no longer work, for example after the lock was added again in the app."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose how to get the new keys."""
+        return self.async_show_menu(step_id="reauth_confirm", menu_options=["cloud", "manual"])
+
+    async def _async_connect_reauth(self, keys: dict[str, str]) -> ConfigFlowResult:
+        """Log in once with the new keys, then store them."""
+        entry = self._get_reauth_entry()
+        # The lock accepts one connection at a time: stop using it with the old keys first.
+        if entry.state is ConfigEntryState.LOADED:
+            await self.hass.config_entries.async_unload(entry.entry_id)
+        try:
+            errors = await self._async_check_keys(entry.data[CONF_ADDRESS], keys)
+            if errors:
+                return self.async_show_form(step_id="connect", data_schema=probatio.Schema({}), errors=errors)
+            # Keep the name the lock already has.
+            new = {key: value for key, value in keys.items() if key != CONF_NAME}
+            self.hass.config_entries.async_update_entry(entry, data={**entry.data, **new})
+            return self.async_abort(reason="reauth_successful")
+        finally:
+            # Not a reload: Home Assistant ends this flow on a reload.
+            if entry.state is ConfigEntryState.NOT_LOADED:
+                await self.hass.config_entries.async_setup(entry.entry_id)
+
     # ------------------------------------------------------------ keys from the cloud
 
     async def async_step_cloud(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -170,7 +207,7 @@ class TuyaLockConfigFlow(ConfigFlow, domain=DOMAIN):
             def update_token(self, token_info: dict[str, Any]) -> None:
                 """Tokens are used once, nothing to store."""
 
-        assert self._info is not None and self._user_code is not None and self._qr_token is not None
+        assert self._user_code is not None and self._qr_token is not None
         ok, info = await self.hass.async_add_executor_job(
             LoginControl().login_result, self._qr_token, TUYA_CLIENT_ID, self._user_code
         )
@@ -181,7 +218,11 @@ class TuyaLockConfigFlow(ConfigFlow, domain=DOMAIN):
             TUYA_CLIENT_ID, self._user_code, info["terminal_id"], info["endpoint"], token, _Tokens()
         )
         await self.hass.async_add_executor_job(manager.update_device_cache)
-        wanted = advertised_uuid(self._info.service_data, self._info.manufacturer_data)
+        if self.source == SOURCE_REAUTH:
+            wanted = self._get_reauth_entry().data[CONF_UUID]
+        else:
+            assert self._info is not None
+            wanted = advertised_uuid(self._info.service_data, self._info.manufacturer_data)
         for device in manager.device_map.values():
             if wanted and device.uuid == wanted and getattr(device, "local_key", ""):
                 return {
@@ -201,12 +242,15 @@ class TuyaLockConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._keys = {key: str(value).strip() for key, value in user_input.items()}
             return await self.async_step_connect()
+        known = self._get_reauth_entry().data if self.source == SOURCE_REAUTH else {}
+        device_id = known.get(CONF_DEVICE_ID, probatio.UNDEFINED)
+        uuid = known.get(CONF_UUID, probatio.UNDEFINED)
         return self.async_show_form(
             step_id="manual",
             data_schema=probatio.Schema(
                 {
-                    probatio.Required(CONF_DEVICE_ID): str,
-                    probatio.Required(CONF_UUID): str,
+                    probatio.Required(CONF_DEVICE_ID, default=device_id): str,
+                    probatio.Required(CONF_UUID, default=uuid): str,
                     probatio.Required(CONF_LOCAL_KEY): SECRET,
                 }
             ),
@@ -216,26 +260,33 @@ class TuyaLockConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_connect(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Log in once with the keys, then create the entry. Retry on demand."""
-        assert self._info is not None and self._keys is not None
+        assert self._keys is not None
         keys = self._keys
+        if self.source == SOURCE_REAUTH:
+            return await self._async_connect_reauth(keys)
+        assert self._info is not None
         address = self._info.address.upper()
-        device = TuyaLockDevice(
-            self.hass, address, keys[CONF_DEVICE_ID], keys[CONF_UUID], keys[CONF_LOCAL_KEY]
-        )
-        errors: dict[str, str] = {}
-        try:
-            await device.async_verify()
-        except TuyaLockAuthError:
-            errors["base"] = "invalid_auth"
-        except TuyaLockError:
-            errors["base"] = "cannot_connect"
-        except Exception:
-            _LOGGER.exception("Unexpected error")
-            errors["base"] = "unknown"
+        errors = await self._async_check_keys(address, keys)
         if not errors:
             title = keys.get(CONF_NAME) or _title(self._info)
             return self.async_create_entry(title=title, data={CONF_ADDRESS: address, **keys})
         return self.async_show_form(step_id="connect", data_schema=probatio.Schema({}), errors=errors)
+
+    async def _async_check_keys(self, address: str, keys: dict[str, str]) -> dict[str, str]:
+        """Log in once. Return the form errors, empty when the keys work."""
+        device = TuyaLockDevice(
+            self.hass, address, keys[CONF_DEVICE_ID], keys[CONF_UUID], keys[CONF_LOCAL_KEY]
+        )
+        try:
+            await device.async_verify()
+        except TuyaLockAuthError:
+            return {"base": "invalid_auth"}
+        except TuyaLockError:
+            return {"base": "cannot_connect"}
+        except Exception:
+            _LOGGER.exception("Unexpected error")
+            return {"base": "unknown"}
+        return {}
 
 
 class TuyaLockOptionsFlow(OptionsFlow):

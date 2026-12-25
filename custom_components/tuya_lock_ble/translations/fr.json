@@ -17,6 +17,14 @@
           "manual": "Taper l'ID de l'appareil, l'UUID et la clé locale"
         }
       },
+      "reauth_confirm": {
+        "title": "La serrure refuse ses clés",
+        "description": "La serrure refuse les clés de Home Assistant. Elles changent quand on ajoute la serrure de nouveau dans l'app. Lisez les nouvelles clés dans votre compte Smart Life ou Tuya, ou tapez-les.",
+        "menu_options": {
+          "cloud": "Les lire dans mon compte Smart Life ou Tuya (code QR)",
+          "manual": "Taper l'ID de l'appareil, l'UUID et la clé locale"
+        }
+      },
       "cloud": {
         "title": "Compte Smart Life ou Tuya",
         "description": "Dans l'app, ouvrez Moi, Paramètres, Compte et sécurité et copiez le code utilisateur. Attention aux majuscules.",
@@ -52,7 +60,8 @@
     "abort": {
       "already_configured": "Cette serrure est déjà configurée.",
       "no_devices_found": "Aucun appareil Tuya Bluetooth trouvé. Fermez l'app du téléphone et touchez le clavier de la serrure.",
-      "not_supported": "Cet appareil n'est pas un appareil Tuya Bluetooth."
+      "not_supported": "Cet appareil n'est pas un appareil Tuya Bluetooth.",
+      "reauth_successful": "Les nouvelles clés fonctionnent."
     }
   },
   "options": {

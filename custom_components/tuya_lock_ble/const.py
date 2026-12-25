@@ -42,6 +42,8 @@ LOGIN_RETRY_DELAY: Final = 1.0
 # Background recovery of a lock that stopped answering while it still advertises.
 RECOVERY_DELAYS: Final = (15, 30, 60, 120, 300)
 RECOVERY_ON_RETURN: Final = 5
+# This many logins in a row without an answer to the key: the local key probably changed.
+UNANSWERED_KEY_LIMIT: Final = 5
 # Background attempts make a single connection attempt so they never hold the adapter for long.
 RECOVERY_CONNECT_ATTEMPTS: Final = 1
 # A failed command is sent again when the lock answers, if it is not older than this.
